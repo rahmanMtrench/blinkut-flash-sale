@@ -1,0 +1,16 @@
+# Binaries and build artifacts
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Environment and IDE files
+.env
+.env.local
+.DS_Store
+Thumbs.db
