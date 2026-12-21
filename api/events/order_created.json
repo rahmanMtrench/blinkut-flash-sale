@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/order_created.json",
+  "title": "OrderCreated",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "OrderCreated" },
+    "payload": {
+      "type": "object",
+      "required": ["order_id", "reservation_id", "user_id", "store_id", "product_id", "quantity", "amount_paise"],
+      "properties": {
+        "order_id": { "type": "string", "minLength": 1 },
+        "reservation_id": { "type": "string", "minLength": 1 },
+        "user_id": { "type": "string", "minLength": 1 },
+        "store_id": { "type": "string", "minLength": 1 },
+        "product_id": { "type": "string", "minLength": 1 },
+        "quantity": { "type": "integer", "minimum": 1 },
+        "amount_paise": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

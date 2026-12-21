@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/inventory_expired.json",
+  "title": "InventoryExpired",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "InventoryExpired" },
+    "payload": {
+      "type": "object",
+      "required": ["reservation_id", "store_id", "product_id", "quantity", "expired_at"],
+      "properties": {
+        "reservation_id": { "type": "string", "minLength": 1 },
+        "store_id": { "type": "string", "minLength": 1 },
+        "product_id": { "type": "string", "minLength": 1 },
+        "quantity": { "type": "integer", "minimum": 1 },
+        "expired_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

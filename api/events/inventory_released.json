@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/inventory_released.json",
+  "title": "InventoryReleased",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "InventoryReleased" },
+    "payload": {
+      "type": "object",
+      "required": ["reservation_id", "store_id", "product_id", "quantity", "reason"],
+      "properties": {
+        "reservation_id": { "type": "string", "minLength": 1 },
+        "store_id": { "type": "string", "minLength": 1 },
+        "product_id": { "type": "string", "minLength": 1 },
+        "quantity": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

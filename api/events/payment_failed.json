@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/payment_failed.json",
+  "title": "PaymentFailed",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "PaymentFailed" },
+    "payload": {
+      "type": "object",
+      "required": ["order_id", "payment_id", "reason"],
+      "properties": {
+        "order_id": { "type": "string", "minLength": 1 },
+        "payment_id": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

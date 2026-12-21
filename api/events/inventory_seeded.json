@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/inventory_seeded.json",
+  "title": "InventorySeeded",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "InventorySeeded" },
+    "payload": {
+      "type": "object",
+      "required": ["store_id", "product_id", "stock"],
+      "properties": {
+        "store_id": { "type": "string", "minLength": 1 },
+        "product_id": { "type": "string", "minLength": 1 },
+        "stock": { "type": "integer", "minimum": 0 },
+        "price_paise": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

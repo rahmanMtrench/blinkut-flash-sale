@@ -1,0 +1,664 @@
+openapi: 3.1.0
+info:
+  title: Blinkut Flash Sale API
+  version: 1.0.0
+  description: |
+    High-concurrency distributed flash-sale backend across 500 dark stores.
+    All responses echo `X-Correlation-ID`. Rate-limited responses (`429`) include `Retry-After`.
+servers:
+  - url: http://localhost:8080
+    description: Local Gateway
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    WebhookSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: 'Format: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>'
+
+  parameters:
+    CorrelationIDHeader:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Optional trace correlation ID; generated if omitted.
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: Client-supplied idempotency key for safe checkout retries.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    EvalSetupRequest:
+      type: object
+      required: [store_id, product_id, stock, users]
+      properties:
+        store_id:
+          type: string
+          example: store-1
+        product_id:
+          type: string
+          example: prod-1
+        stock:
+          type: integer
+          minimum: 0
+          example: 25
+        users:
+          oneOf:
+            - type: integer
+              minimum: 1
+              example: 50
+            - type: array
+              minItems: 1
+              items:
+                type: string
+              example: ["u1", "u2"]
+    EvalUserToken:
+      type: object
+      required: [id, token]
+      properties:
+        id:
+          type: string
+        token:
+          type: string
+    EvalSetupResponse:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvalUserToken"
+    StoreProduct:
+      type: object
+      required: [store_id, product_id, name, price_paise, available_qty]
+      properties:
+        store_id:
+          type: string
+        product_id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+        price_paise:
+          type: integer
+          format: int64
+        available_qty:
+          type: integer
+        sales_velocity_per_min:
+          type: number
+          format: double
+    StoreProductsResponse:
+      type: object
+      required: [store_id, products]
+      properties:
+        store_id:
+          type: string
+        products:
+          type: array
+          items:
+            $ref: "#/components/schemas/StoreProduct"
+    ReserveRequest:
+      type: object
+      required: [store_id, product_id, quantity]
+      properties:
+        store_id:
+          type: string
+        product_id:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+    SmartReserveRequest:
+      type: object
+      required: [lat, lng, product_id, quantity]
+      properties:
+        lat:
+          type: number
+          format: double
+          example: 28.6139
+        lng:
+          type: number
+          format: double
+          example: 77.2090
+        product_id:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        max_distance_km:
+          type: number
+          format: double
+          default: 15.0
+    ReservationResponse:
+      type: object
+      required: [reservation_id, store_id, product_id, quantity, status, expires_at]
+      properties:
+        reservation_id:
+          type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        quantity:
+          type: integer
+        status:
+          type: string
+          enum: [RESERVED, CONFIRMED, RELEASED, EXPIRED]
+        expires_at:
+          type: string
+          format: date-time
+        distance_km:
+          type: number
+          format: double
+    ReleaseRequest:
+      type: object
+      required: [reservation_id]
+      properties:
+        reservation_id:
+          type: string
+    ReleaseResponse:
+      type: object
+      required: [reservation_id, status]
+      properties:
+        reservation_id:
+          type: string
+        status:
+          type: string
+          enum: [RELEASED]
+    CheckoutRequest:
+      type: object
+      required: [reservation_id]
+      properties:
+        reservation_id:
+          type: string
+        payment_method:
+          type: string
+          example: upi
+    CheckoutResponse:
+      type: object
+      required: [order_id, status, amount_paise]
+      properties:
+        order_id:
+          type: string
+        status:
+          type: string
+          enum: [PENDING_PAYMENT, CONFIRMED, CANCELLED]
+        amount_paise:
+          type: integer
+          format: int64
+        payment_url:
+          type: string
+    PaymentWebhookRequest:
+      type: object
+      required: [order_id, payment_id, status]
+      properties:
+        order_id:
+          type: string
+        payment_id:
+          type: string
+        status:
+          type: string
+          enum: [succeeded, failed]
+        reason:
+          type: string
+    WebhookAckResponse:
+      type: object
+      required: [received]
+      properties:
+        received:
+          type: boolean
+    OrderResponse:
+      type: object
+      required: [order_id, user_id, store_id, product_id, quantity, amount_paise, status, created_at, updated_at]
+      properties:
+        order_id:
+          type: string
+        user_id:
+          type: string
+        store_id:
+          type: string
+        product_id:
+          type: string
+        quantity:
+          type: integer
+        amount_paise:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [PENDING_PAYMENT, CONFIRMED, CANCELLED]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RestockSuggestion:
+      type: object
+      required: [store_id, product_id, current_stock, velocity_per_min, estimated_stockout_minutes, recommended_restock_qty]
+      properties:
+        store_id:
+          type: string
+        product_id:
+          type: string
+        current_stock:
+          type: integer
+        velocity_per_min:
+          type: number
+          format: double
+        estimated_stockout_minutes:
+          type: number
+          format: double
+        recommended_restock_qty:
+          type: integer
+    RestockSuggestionsResponse:
+      type: object
+      required: [generated_at, suggestions]
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        suggestions:
+          type: array
+          items:
+            $ref: "#/components/schemas/RestockSuggestion"
+    OpsAskRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          example: "Why is outbox lag spiking in inventory?"
+    OpsAskResponse:
+      type: object
+      required: [answer, correlation_id]
+      properties:
+        answer:
+          type: string
+        tools_used:
+          type: array
+          items:
+            type: string
+        evidence:
+          type: array
+          items:
+            type: string
+        correlation_id:
+          type: string
+
+paths:
+  /api/eval/setup:
+    post:
+      summary: Reset stock for an evaluation run and issue user JWTs
+      description: Gated by ENABLE_EVAL_HOOKS=true. Returns 404 when disabled.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvalSetupRequest"
+      responses:
+        "200":
+          description: Seeded stock synced to Catalog and JWTs issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalSetupResponse"
+        "400":
+          description: Invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Eval hooks disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Downstream service failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: Catalog read view sync timeout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/stores/{storeId}/products:
+    get:
+      summary: List flash-sale products and live stock for a dark store
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+        - name: storeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Product list for store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreProductsResponse"
+        "404":
+          description: Store not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded (includes Retry-After header)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/cart/reserve:
+    post:
+      summary: Atomically reserve flash-sale inventory at a dark store
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReserveRequest"
+      responses:
+        "201":
+          description: Reservation created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservationResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Insufficient stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Spike protection triggered (includes Retry-After header)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/cart/release:
+    post:
+      summary: Release an active cart reservation
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseRequest"
+      responses:
+        "200":
+          description: Reservation released
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Reservation not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Reservation already confirmed or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/cart/reserve/smart:
+    post:
+      summary: Reserve stock from the nearest dark store with available inventory
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SmartReserveRequest"
+      responses:
+        "201":
+          description: Reservation created at nearest eligible dark store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservationResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No nearby store with sufficient stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Spike protection triggered (includes Retry-After header)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/checkout:
+    post:
+      summary: Start idempotent checkout saga for a reservation
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+      responses:
+        "202":
+          description: Checkout order accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutResponse"
+        "400":
+          description: Missing Idempotency-Key or invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Idempotency conflict or reservation invalid/expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded (includes Retry-After header)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/payments/webhook:
+    post:
+      summary: Receive HMAC-SHA256 signed payment provider callback
+      security:
+        - WebhookSignature: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentWebhookRequest"
+      responses:
+        "200":
+          description: Webhook verified and processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookAckResponse"
+        "400":
+          description: Invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing, expired, or invalid X-Signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/orders/{id}:
+    get:
+      summary: Fetch checkout order status by ID
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden for non-owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/analytics/restock-suggestions:
+    get:
+      summary: Retrieve real-time sales velocity and dark-store restock suggestions
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      responses:
+        "200":
+          description: Restock suggestions ordered by urgency
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestockSuggestionsResponse"
+
+  /api/ops/ask:
+    post:
+      summary: Query the AI Ops Copilot for live system diagnostics
+      parameters:
+        - $ref: "#/components/parameters/CorrelationIDHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpsAskRequest"
+      responses:
+        "200":
+          description: Copilot diagnostic response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpsAskResponse"
+        "400":
+          description: Invalid question payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: AI Ops service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blinkut.local/schemas/events/payment_succeeded.json",
+  "title": "PaymentSucceeded",
+  "allOf": [{ "$ref": "./envelope.schema.json" }],
+  "properties": {
+    "event_type": { "const": "PaymentSucceeded" },
+    "payload": {
+      "type": "object",
+      "required": ["order_id", "payment_id", "amount_paise"],
+      "properties": {
+        "order_id": { "type": "string", "minLength": 1 },
+        "payment_id": { "type": "string", "minLength": 1 },
+        "amount_paise": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}
