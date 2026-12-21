@@ -30,7 +30,6 @@ You MUST strictly obey these engineering laws on every single prompt:
 5. EXACT EVALUATION CONTRACT COMPLIANCE:
    - Never alter required routes, JSON fields, HTTP status codes, or header formats (`Idempotency-Key`, `X-Signature`, `Retry-After`, `X-Correlation-ID`).
    - Never fabricate mock success responses in production paths.
-
-
-
-make sure comit the code after a meaniingfull code completion like a services done , controller done api done and test done 
+6. INCREMENTAL GIT COMMITS:
+   - Commit immediately after EVERY meaningful, verified milestone during execution (e.g., when a shared package, domain/application layer, adapter/controller, API endpoint, migration, or test suite is completed and passes `go test -race`).
+   - Do NOT defer all commits until the end of the entire prompt/response; keep commits granular, descriptive, and green.
