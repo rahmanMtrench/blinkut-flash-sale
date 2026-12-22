@@ -2,17 +2,19 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 )
 
 const (
 	querySelectPendingOutbox = `
-		SELECT id, aggregate_id, partition_key, event_type, payload, correlation_id, created_at
+		SELECT id::text, topic, partition_key, event_type, payload, headers, created_at
 		FROM outbox_events
 		WHERE published_at IS NULL
 		ORDER BY created_at ASC
@@ -22,7 +24,7 @@ const (
 	queryMarkPublished = `
 		UPDATE outbox_events
 		SET published_at = NOW()
-		WHERE id = ANY($1)`
+		WHERE id = ANY($1::uuid[])`
 
 	queryOldestUnpublished = `
 		SELECT COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at))), 0)::double precision
@@ -66,19 +68,28 @@ func (s *PgStore) WithPendingBatch(ctx context.Context, limit int, fn BatchProce
 	batch := make([]Event, 0, min(limit, 64))
 	for rows.Next() {
 		var evt Event
+		var rawHeaders []byte
 		if err := rows.Scan(
 			&evt.ID,
-			&evt.AggregateID,
+			&evt.Topic,
 			&evt.PartitionKey,
 			&evt.EventType,
 			&evt.Payload,
-			&evt.CorrelationID,
+			&rawHeaders,
 			&evt.CreatedAt,
 		); err != nil {
 			rows.Close()
 			return fmt.Errorf("outbox: scan row: %w", err)
 		}
-		evt.Topic = s.topic
+		if evt.Topic == "" {
+			evt.Topic = s.topic
+		}
+		if len(rawHeaders) > 0 {
+			var hdrs map[string]string
+			if err := json.Unmarshal(rawHeaders, &hdrs); err == nil {
+				evt.CorrelationID = hdrs[correlation.HeaderXCorrelationID]
+			}
+		}
 		batch = append(batch, evt)
 	}
 	if err := rows.Err(); err != nil {

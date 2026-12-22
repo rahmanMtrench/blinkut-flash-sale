@@ -126,9 +126,9 @@ func TestSeedRunner_IdempotencyPreservesLiveEvalStock(t *testing.T) {
 	store.stock["store-1:prod-1"] = 7
 
 	// Verify an outbox envelope schema
-	sample, ok := store.outbox["seed-store-1-prod-1"]
+	sample, ok := store.outbox[SeedEventID("store-1", "prod-1")]
 	if !ok {
-		t.Fatal("missing deterministic outbox event seed-store-1-prod-1")
+		t.Fatalf("missing deterministic outbox event %s", SeedEventID("store-1", "prod-1"))
 	}
 	var payload events.InventorySeeded
 	if err := json.Unmarshal(sample.Payload, &payload); err != nil {

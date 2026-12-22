@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
@@ -174,10 +175,15 @@ func BuildSeedDataset() SeedDataset {
 	}
 }
 
+// SeedEventID returns the deterministic UUIDv5 outbox event ID for a seeded (store_id, product_id) pair.
+func SeedEventID(storeID, productID string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("seed-"+storeID+"-"+productID)).String()
+}
+
 // BuildInventorySeededEnvelope wraps a StoreStock seed entry in a canonical Envelope
-// with deterministic EventID ("seed-<store_id>-<product_id>") for idempotent outbox insertion.
+// with deterministic UUID EventID for idempotent outbox insertion.
 func BuildInventorySeededEnvelope(st StoreStock, pricePaise int64, correlationID string, occurredAt time.Time) (events.Envelope, error) {
-	eventID := fmt.Sprintf("seed-%s-%s", st.StoreID, st.ProductID)
+	eventID := SeedEventID(st.StoreID, st.ProductID)
 	aggID := fmt.Sprintf("%s:%s", st.StoreID, st.ProductID)
 	return events.NewEnvelope(
 		eventID,
@@ -255,51 +261,45 @@ func (p *PgSeedStore) ApplySeed(ctx context.Context, ds SeedDataset, correlation
 		storeLngs[i] = s.Lng
 	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO dark_stores (id, name, city, lat, lng)
+		INSERT INTO stores (store_id, name, city, lat, lng)
 		SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::double precision[], $5::double precision[])
-		ON CONFLICT (id) DO NOTHING`,
+		ON CONFLICT (store_id) DO NOTHING`,
 		storeIDs, storeNames, storeCities, storeLats, storeLngs,
 	)
 	if err != nil {
-		return stats, fmt.Errorf("seed: insert dark_stores: %w", err)
+		return stats, fmt.Errorf("seed: insert stores: %w", err)
 	}
 	stats.StoresInserted = tag.RowsAffected()
 
-	prodIDs := make([]string, len(ds.Products))
-	prodSKUs := make([]string, len(ds.Products))
-	prodNames := make([]string, len(ds.Products))
-	prodCats := make([]string, len(ds.Products))
-	prodPrices := make([]int64, len(ds.Products))
-	prodFlash := make([]bool, len(ds.Products))
-	for i, pr := range ds.Products {
-		prodIDs[i] = pr.ID
-		prodSKUs[i] = pr.SKU
-		prodNames[i] = pr.Name
-		prodCats[i] = pr.Category
-		prodPrices[i] = pr.PricePaise
-		prodFlash[i] = pr.IsFlashSale
+	prodByID := make(map[string]Product, len(ds.Products))
+	for _, pr := range ds.Products {
+		prodByID[pr.ID] = pr
 	}
-	tag, err = tx.Exec(ctx, `
-		INSERT INTO products (id, sku, name, category, price_paise, is_flash_sale)
-		SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::boolean[])
-		ON CONFLICT (id) DO NOTHING`,
-		prodIDs, prodSKUs, prodNames, prodCats, prodPrices, prodFlash,
-	)
-	if err != nil {
-		return stats, fmt.Errorf("seed: insert products: %w", err)
-	}
-	stats.ProductsInserted = tag.RowsAffected()
+	stats.ProductsInserted = int64(len(ds.Products))
 
 	stStoreIDs := make([]string, len(ds.Stocks))
 	stProdIDs := make([]string, len(ds.Stocks))
+	stNames := make([]string, len(ds.Stocks))
+	stPrices := make([]int32, len(ds.Stocks))
+	stFlash := make([]bool, len(ds.Stocks))
 	stQtys := make([]int32, len(ds.Stocks))
 	outIDs := make([]string, len(ds.Stocks))
-	outAggIDs := make([]string, len(ds.Stocks))
 	outPayloads := make([][]byte, len(ds.Stocks))
 
+	headersBytes, err := json.Marshal(map[string]string{
+		correlation.HeaderXCorrelationID: correlationID,
+	})
+	if err != nil {
+		return stats, fmt.Errorf("seed: marshal outbox headers: %w", err)
+	}
+
 	for i, st := range ds.Stocks {
+		pr := prodByID[st.ProductID]
 		stStoreIDs[i] = st.StoreID
 		stProdIDs[i] = st.ProductID
+		stNames[i] = pr.Name
+		stPrices[i] = int32(pr.PricePaise)
+		stFlash[i] = pr.IsFlashSale
 		stQtys[i] = int32(st.AvailableQty)
 
 		env, err := BuildInventorySeededEnvelope(st, ds.ProductPrices[st.ProductID], correlationID, ds.GeneratedAt)
@@ -311,7 +311,6 @@ func (p *PgSeedStore) ApplySeed(ctx context.Context, ds SeedDataset, correlation
 			return stats, fmt.Errorf("seed: marshal envelope: %w", err)
 		}
 		outIDs[i] = env.EventID
-		outAggIDs[i] = env.AggregateID
 		outPayloads[i] = rawEnv
 	}
 
@@ -322,22 +321,24 @@ func (p *PgSeedStore) ApplySeed(ctx context.Context, ds SeedDataset, correlation
 			SELECT
 				u.store_id,
 				u.product_id,
+				u.name,
+				u.price_cents,
+				u.is_flash_sale,
 				u.qty,
 				u.event_id,
-				u.agg_id,
 				u.payload
-			FROM UNNEST($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[], $6::jsonb[])
-				AS u(store_id, product_id, qty, event_id, agg_id, payload)
+			FROM UNNEST($1::text[], $2::text[], $3::text[], $4::int[], $5::boolean[], $6::int[], $7::uuid[], $8::jsonb[])
+				AS u(store_id, product_id, name, price_cents, is_flash_sale, qty, event_id, payload)
 		),
 		inserted_stock AS (
-			INSERT INTO inventory_stock (store_id, product_id, available_qty)
-			SELECT store_id, product_id, qty FROM candidate
+			INSERT INTO inventory_items (store_id, product_id, name, price_cents, is_flash_sale, total_stock, available_stock, reserved_stock)
+			SELECT store_id, product_id, name, price_cents, is_flash_sale, qty, qty, 0 FROM candidate
 			ON CONFLICT (store_id, product_id) DO NOTHING
 			RETURNING store_id, product_id
 		),
 		inserted_outbox AS (
-			INSERT INTO outbox_events (id, aggregate_id, partition_key, event_type, payload, correlation_id)
-			SELECT c.event_id, c.agg_id, c.product_id, $7, c.payload, $8
+			INSERT INTO outbox_events (id, topic, partition_key, event_type, payload, headers)
+			SELECT c.event_id, $9, c.product_id, $10, c.payload, $11::jsonb
 			FROM candidate c
 			INNER JOIN inserted_stock s ON s.store_id = c.store_id AND s.product_id = c.product_id
 			ON CONFLICT (id) DO NOTHING
@@ -346,8 +347,8 @@ func (p *PgSeedStore) ApplySeed(ctx context.Context, ds SeedDataset, correlation
 		SELECT
 			(SELECT COUNT(*) FROM inserted_stock),
 			(SELECT COUNT(*) FROM inserted_outbox)`,
-		stStoreIDs, stProdIDs, stQtys, outIDs, outAggIDs, outPayloads,
-		events.EventTypeInventorySeeded, correlationID,
+		stStoreIDs, stProdIDs, stNames, stPrices, stFlash, stQtys, outIDs, outPayloads,
+		events.TopicInventoryEvents, events.EventTypeInventorySeeded, headersBytes,
 	).Scan(&insertedStockCount, &stats.OutboxInserted)
 	if err != nil {
 		return stats, fmt.Errorf("seed: insert stock and outbox: %w", err)
