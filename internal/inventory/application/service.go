@@ -216,6 +216,15 @@ func (s *Service) Release(ctx context.Context, reservationID, reason string) (do
 	})
 }
 
+// GetReservation fetches a reservation by ID, returning domain.ErrInvalidInput for a blank ID
+// or domain.ErrReservationNotFound when no matching reservation exists.
+func (s *Service) GetReservation(ctx context.Context, reservationID string) (domain.Reservation, error) {
+	if err := domain.ValidateReservationID(reservationID); err != nil {
+		return domain.Reservation{}, err
+	}
+	return s.repo.GetReservation(ctx, reservationID)
+}
+
 // buildOutboxMessage marshals an events.Envelope and correlation headers into a ports.OutboxMessage
 // targeting TopicInventoryEvents partitioned strictly by productID.
 func buildOutboxMessage(

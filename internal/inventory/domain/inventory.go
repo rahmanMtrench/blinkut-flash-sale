@@ -110,6 +110,23 @@ func (r Reservation) CanRelease() (noop bool, err error) {
 	}
 }
 
+// CanExpire evaluates whether a Reservation can be reclaimed by the TTL reaper at time now.
+// Returns (false, nil) when HELD and past or at ExpiresAt, or (true, nil) when already
+// finalized (CONFIRMED, RELEASED, EXPIRED) or not yet expired.
+func (r Reservation) CanExpire(now time.Time) (noop bool, err error) {
+	switch r.Status {
+	case StatusConfirmed, StatusReleased, StatusExpired:
+		return true, nil
+	case StatusHeld:
+		if r.ExpiresAt.After(now) {
+			return true, nil
+		}
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: unknown status %q", ErrInvalidInput, r.Status)
+	}
+}
+
 // ValidateSeedInput validates arguments for seeding or resetting a (storeID, productID) pair.
 // Returns ErrInvalidInput if storeID or productID is blank, or if stock is negative.
 func ValidateSeedInput(storeID, productID string, stock int) error {

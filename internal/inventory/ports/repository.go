@@ -75,6 +75,14 @@ type ReleaseParams struct {
 	BuildOutbox   OutboxFactory
 }
 
+// ExpireParams carries inputs required to transition an expired HELD reservation to
+// EXPIRED inside a FOR UPDATE transaction.
+type ExpireParams struct {
+	ReservationID string
+	Now           time.Time
+	BuildOutbox   OutboxFactory
+}
+
 // InventoryRepository abstracts ACID transactional persistence for dark store inventory
 // and outbox event emission. Implementations must enforce zero-oversell and row-level
 // locking invariants.
@@ -98,6 +106,24 @@ type InventoryRepository interface {
 	// restores available_stock, decrements reserved_stock, bumps version, and inserts
 	// InventoryReleased into outbox_events. Repeated calls on RELEASED/EXPIRED are no-ops.
 	Release(ctx context.Context, params ReleaseParams) (domain.Reservation, error)
+
+	// GetReservation fetches a single reservation by ID, returning domain.ErrReservationNotFound
+	// when no matching row exists.
+	GetReservation(ctx context.Context, reservationID string) (domain.Reservation, error)
+}
+
+// ReaperRepository abstracts batch discovery and atomic expiration of timed-out HELD
+// reservations for the concurrent TTL Reaper worker pool.
+type ReaperRepository interface {
+	// ListExpiredReservationIDs returns up to limit reservation IDs whose status is HELD
+	// and expires_at <= now, skipping rows locked by concurrent transactions.
+	ListExpiredReservationIDs(ctx context.Context, now time.Time, limit int) ([]string, error)
+
+	// ExpireReservation locks the reservation FOR UPDATE, validates CanExpire(params.Now),
+	// transitions HELD -> EXPIRED, restores available_stock, decrements reserved_stock,
+	// bumps version, and writes InventoryExpired to outbox_events in one transaction.
+	// Returns (true, nil) if this call transitioned the row, or (false, nil) if already finalized.
+	ExpireReservation(ctx context.Context, params ExpireParams) (expired bool, err error)
 }
 
 // IDGenerator abstracts UUID generation for reservations and outbox events.

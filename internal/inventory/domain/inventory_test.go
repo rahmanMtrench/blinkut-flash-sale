@@ -191,3 +191,64 @@ func TestInventoryItem_CheckInvariant(t *testing.T) {
 		t.Fatal("expected error when available + reserved > total_stock")
 	}
 }
+
+// TestReservation_CanExpire verifies TTL expiration state transitions.
+func TestReservation_CanExpire(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		res      domain.Reservation
+		wantNoop bool
+		wantErr  bool
+	}{
+		{
+			name:     "HELD at expires_at can expire",
+			res:      domain.Reservation{Status: domain.StatusHeld, ExpiresAt: now},
+			wantNoop: false,
+		},
+		{
+			name:     "HELD past expires_at can expire",
+			res:      domain.Reservation{Status: domain.StatusHeld, ExpiresAt: now.Add(-time.Second)},
+			wantNoop: false,
+		},
+		{
+			name:     "HELD before expires_at is noop",
+			res:      domain.Reservation{Status: domain.StatusHeld, ExpiresAt: now.Add(time.Second)},
+			wantNoop: true,
+		},
+		{
+			name:     "CONFIRMED is noop",
+			res:      domain.Reservation{Status: domain.StatusConfirmed, ExpiresAt: now.Add(-time.Second)},
+			wantNoop: true,
+		},
+		{
+			name:     "RELEASED is noop",
+			res:      domain.Reservation{Status: domain.StatusReleased, ExpiresAt: now.Add(-time.Second)},
+			wantNoop: true,
+		},
+		{
+			name:     "EXPIRED is noop",
+			res:      domain.Reservation{Status: domain.StatusExpired, ExpiresAt: now.Add(-time.Second)},
+			wantNoop: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			noop, err := tc.res.CanExpire(now)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if noop != tc.wantNoop {
+				t.Fatalf("got noop=%v, want %v", noop, tc.wantNoop)
+			}
+		})
+	}
+}

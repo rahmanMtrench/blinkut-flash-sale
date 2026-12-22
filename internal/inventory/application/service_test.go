@@ -186,6 +186,62 @@ func (r *memRepo) Release(_ context.Context, p ports.ReleaseParams) (domain.Rese
 	return *res, nil
 }
 
+func (r *memRepo) GetReservation(_ context.Context, reservationID string) (domain.Reservation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	res, ok := r.reservations[reservationID]
+	if !ok {
+		return domain.Reservation{}, domain.ErrReservationNotFound
+	}
+	return *res, nil
+}
+
+func (r *memRepo) ListExpiredReservationIDs(_ context.Context, now time.Time, limit int) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var ids []string
+	for _, res := range r.reservations {
+		if res.Status == domain.StatusHeld && !res.ExpiresAt.After(now) {
+			ids = append(ids, res.ID)
+			if len(ids) >= limit {
+				break
+			}
+		}
+	}
+	return ids, nil
+}
+
+func (r *memRepo) ExpireReservation(_ context.Context, p ports.ExpireParams) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	res, ok := r.reservations[p.ReservationID]
+	if !ok {
+		return false, nil
+	}
+	noop, err := res.CanExpire(p.Now)
+	if err != nil || noop {
+		return false, err
+	}
+
+	res.Status = domain.StatusExpired
+	res.UpdatedAt = p.Now
+	item := r.items[pairKey(res.StoreID, res.ProductID)]
+	item.AvailableStock += res.Qty
+	item.ReservedStock -= res.Qty
+	item.Version++
+	item.UpdatedAt = p.Now
+
+	msg, err := p.BuildOutbox(*res)
+	if err != nil {
+		return false, err
+	}
+	r.outbox = append(r.outbox, msg)
+	return true, nil
+}
+
 // TestService_LifecycleAndOutboxEnvelope verifies Seed, Reserve, Confirm, Release,
 // idempotency, and outbox envelope/header construction.
 func TestService_LifecycleAndOutboxEnvelope(t *testing.T) {
