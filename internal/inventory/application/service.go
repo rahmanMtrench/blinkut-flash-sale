@@ -1,0 +1,248 @@
+// Package application implements Blinkut Inventory Service use-cases, orchestrating
+// domain validation, transactional outbox envelope construction, and repository ports.
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/domain"
+	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/ports"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
+)
+
+// Service orchestrates atomic inventory seeding, reservation, confirmation, and release
+// against an InventoryRepository port. Safe for concurrent use across goroutines.
+type Service struct {
+	repo  ports.InventoryRepository
+	ids   ports.IDGenerator
+	clock ports.Clock
+}
+
+// NewService constructs an Inventory Service backed by repo, ids, and clock.
+// Returns an error if any dependency is nil.
+func NewService(repo ports.InventoryRepository, ids ports.IDGenerator, clock ports.Clock) (*Service, error) {
+	if repo == nil {
+		return nil, errors.New("inventory: repository must not be nil")
+	}
+	if ids == nil {
+		return nil, errors.New("inventory: id generator must not be nil")
+	}
+	if clock == nil {
+		return nil, errors.New("inventory: clock must not be nil")
+	}
+	return &Service{
+		repo:  repo,
+		ids:   ids,
+		clock: clock,
+	}, nil
+}
+
+// Seed upserts the dark store and inventory item for (storeID, productID), sets
+// total_stock and available_stock to stock, resets reserved_stock to 0, bumps version,
+// expires any prior HELD reservations for that pair, and writes InventorySeeded to
+// outbox_events in one ACID transaction.
+func (s *Service) Seed(ctx context.Context, storeID, productID string, stock int) error {
+	if err := domain.ValidateSeedInput(storeID, productID, stock); err != nil {
+		return err
+	}
+	ctx, corrID := correlation.EnsureContext(ctx)
+	now := s.clock.Now().UTC()
+	eventID := s.ids.NewID()
+	aggID := fmt.Sprintf("%s:%s", storeID, productID)
+
+	outboxMsg, err := buildOutboxMessage(
+		eventID,
+		events.EventTypeInventorySeeded,
+		aggID,
+		productID,
+		storeID,
+		corrID,
+		now,
+		events.InventorySeeded{
+			StoreID:   storeID,
+			ProductID: productID,
+			Stock:     stock,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.repo.Seed(ctx, ports.SeedParams{
+		StoreID:   storeID,
+		StoreName: fmt.Sprintf("Dark Store %s", storeID),
+		StoreCity: "Unknown",
+		ProductID: productID,
+		Stock:     stock,
+		Outbox:    outboxMsg,
+	})
+	return err
+}
+
+// Reserve atomically decrements available_stock by qty, increments reserved_stock by qty,
+// inserts a HELD reservation expiring after ttl, and records InventoryReserved in
+// outbox_events within a single ACID transaction. Returns domain.ErrOutOfStock when
+// available_stock < qty or the item is missing.
+func (s *Service) Reserve(
+	ctx context.Context,
+	storeID, productID, userID string,
+	qty int,
+	ttl time.Duration,
+) (domain.Reservation, error) {
+	if err := domain.ValidateReserveInput(storeID, productID, userID, qty, ttl); err != nil {
+		return domain.Reservation{}, err
+	}
+	ctx, corrID := correlation.EnsureContext(ctx)
+	now := s.clock.Now().UTC()
+	resID := s.ids.NewID()
+	eventID := s.ids.NewID()
+	expiresAt := now.Add(ttl)
+
+	outboxMsg, err := buildOutboxMessage(
+		eventID,
+		events.EventTypeInventoryReserved,
+		resID,
+		productID,
+		storeID,
+		corrID,
+		now,
+		events.InventoryReserved{
+			ReservationID: resID,
+			UserID:        userID,
+			StoreID:       storeID,
+			ProductID:     productID,
+			Quantity:      qty,
+			ExpiresAt:     expiresAt,
+		},
+	)
+	if err != nil {
+		return domain.Reservation{}, err
+	}
+
+	return s.repo.Reserve(ctx, ports.ReserveParams{
+		ReservationID: resID,
+		StoreID:       storeID,
+		ProductID:     productID,
+		UserID:        userID,
+		Qty:           qty,
+		ExpiresAt:     expiresAt,
+		Now:           now,
+		Outbox:        outboxMsg,
+	})
+}
+
+// Confirm locks the reservation FOR UPDATE, transitions HELD -> CONFIRMED, decrements
+// reserved_stock, bumps version, and writes InventoryConfirmed to outbox_events.
+// An optional orderID may be supplied; if omitted, reservationID is used so the
+// InventoryConfirmed event contract remains valid. Repeated calls on a CONFIRMED
+// reservation succeed idempotently without double-decrementing.
+func (s *Service) Confirm(ctx context.Context, reservationID string, orderID ...string) (domain.Reservation, error) {
+	if err := domain.ValidateReservationID(reservationID); err != nil {
+		return domain.Reservation{}, err
+	}
+	ctx, corrID := correlation.EnsureContext(ctx)
+	now := s.clock.Now().UTC()
+	eventID := s.ids.NewID()
+
+	resolvedOrderID := reservationID
+	if len(orderID) > 0 && orderID[0] != "" {
+		resolvedOrderID = orderID[0]
+	}
+
+	return s.repo.Confirm(ctx, ports.ConfirmParams{
+		ReservationID: reservationID,
+		OrderID:       resolvedOrderID,
+		Now:           now,
+		BuildOutbox: func(res domain.Reservation) (ports.OutboxMessage, error) {
+			return buildOutboxMessage(
+				eventID,
+				events.EventTypeInventoryConfirmed,
+				res.ID,
+				res.ProductID,
+				res.StoreID,
+				corrID,
+				now,
+				events.InventoryConfirmed{
+					ReservationID: res.ID,
+					OrderID:       resolvedOrderID,
+					StoreID:       res.StoreID,
+					ProductID:     res.ProductID,
+					Quantity:      res.Qty,
+				},
+			)
+		},
+	})
+}
+
+// Release locks the reservation FOR UPDATE, transitions HELD -> RELEASED, restores
+// available_stock, decrements reserved_stock, bumps version, and writes InventoryReleased
+// to outbox_events. Repeated calls on RELEASED or EXPIRED reservations are idempotent
+// no-ops; calling Release on a CONFIRMED reservation returns domain.ErrAlreadyConfirmed.
+func (s *Service) Release(ctx context.Context, reservationID, reason string) (domain.Reservation, error) {
+	if err := domain.ValidateReservationID(reservationID); err != nil {
+		return domain.Reservation{}, err
+	}
+	ctx, corrID := correlation.EnsureContext(ctx)
+	now := s.clock.Now().UTC()
+	eventID := s.ids.NewID()
+
+	return s.repo.Release(ctx, ports.ReleaseParams{
+		ReservationID: reservationID,
+		Reason:        reason,
+		Now:           now,
+		BuildOutbox: func(res domain.Reservation) (ports.OutboxMessage, error) {
+			return buildOutboxMessage(
+				eventID,
+				events.EventTypeInventoryReleased,
+				res.ID,
+				res.ProductID,
+				res.StoreID,
+				corrID,
+				now,
+				events.InventoryReleased{
+					ReservationID: res.ID,
+					StoreID:       res.StoreID,
+					ProductID:     res.ProductID,
+					Quantity:      res.Qty,
+					Reason:        reason,
+				},
+			)
+		},
+	})
+}
+
+// buildOutboxMessage marshals an events.Envelope and correlation headers into a ports.OutboxMessage
+// targeting TopicInventoryEvents partitioned strictly by productID.
+func buildOutboxMessage(
+	eventID, eventType, aggregateID, productID, storeID, corrID string,
+	occurredAt time.Time,
+	payload any,
+) (ports.OutboxMessage, error) {
+	env, err := events.NewEnvelope(eventID, eventType, aggregateID, productID, storeID, corrID, occurredAt, payload)
+	if err != nil {
+		return ports.OutboxMessage{}, err
+	}
+	rawPayload, err := json.Marshal(env)
+	if err != nil {
+		return ports.OutboxMessage{}, fmt.Errorf("inventory: marshal outbox envelope: %w", err)
+	}
+	rawHeaders, err := json.Marshal(map[string]string{
+		correlation.HeaderXCorrelationID: corrID,
+	})
+	if err != nil {
+		return ports.OutboxMessage{}, fmt.Errorf("inventory: marshal outbox headers: %w", err)
+	}
+	return ports.OutboxMessage{
+		ID:           eventID,
+		Topic:        events.TopicInventoryEvents,
+		PartitionKey: env.PartitionKey(),
+		EventType:    eventType,
+		Payload:      rawPayload,
+		Headers:      rawHeaders,
+	}, nil
+}

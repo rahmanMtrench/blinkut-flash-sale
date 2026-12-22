@@ -1,0 +1,111 @@
+// Package ports defines outbound interface contracts required by the Blinkut Inventory
+// application layer for atomic stock persistence, outbox recording, ID generation, and time.
+package ports
+
+import (
+	"context"
+	"time"
+
+	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/domain"
+)
+
+// OutboxMessage represents a domain event row to be inserted into outbox_events inside
+// the same ACID database transaction as the inventory state mutation.
+type OutboxMessage struct {
+	ID           string
+	Topic        string
+	PartitionKey string
+	EventType    string
+	Payload      []byte
+	Headers      []byte
+}
+
+// SeedParams carries validated inputs and the pre-built InventorySeeded outbox record
+// for an atomic store/product stock reset.
+type SeedParams struct {
+	StoreID   string
+	StoreName string
+	StoreCity string
+	ProductID string
+	Stock     int
+	Outbox    OutboxMessage
+}
+
+// SeedResult reports the resulting stock ledger state after an atomic Seed transaction.
+type SeedResult struct {
+	StoreID        string
+	ProductID      string
+	TotalStock     int
+	AvailableStock int
+	Version        int64
+}
+
+// ReserveParams carries validated inputs, reservation metadata, and the pre-built
+// InventoryReserved outbox record for an atomic reservation hold.
+type ReserveParams struct {
+	ReservationID string
+	StoreID       string
+	ProductID     string
+	UserID        string
+	Qty           int
+	ExpiresAt     time.Time
+	Now           time.Time
+	Outbox        OutboxMessage
+}
+
+// OutboxFactory constructs an OutboxMessage once a transactional row lock has revealed
+// the exact StoreID, ProductID, and Qty of the locked reservation.
+type OutboxFactory func(res domain.Reservation) (OutboxMessage, error)
+
+// ConfirmParams carries inputs required to transition a HELD reservation to CONFIRMED
+// inside a FOR UPDATE transaction.
+type ConfirmParams struct {
+	ReservationID string
+	OrderID       string
+	Now           time.Time
+	BuildOutbox   OutboxFactory
+}
+
+// ReleaseParams carries inputs required to transition a HELD reservation to RELEASED
+// inside a FOR UPDATE transaction.
+type ReleaseParams struct {
+	ReservationID string
+	Reason        string
+	Now           time.Time
+	BuildOutbox   OutboxFactory
+}
+
+// InventoryRepository abstracts ACID transactional persistence for dark store inventory
+// and outbox event emission. Implementations must enforce zero-oversell and row-level
+// locking invariants.
+type InventoryRepository interface {
+	// Seed upserts the store and inventory item, resets total_stock/available_stock to Stock
+	// and reserved_stock to 0, bumps version, expires prior HELD reservations for that pair,
+	// and inserts InventorySeeded into outbox_events in one ACID transaction.
+	Seed(ctx context.Context, params SeedParams) (SeedResult, error)
+
+	// Reserve atomically decrements available_stock, increments reserved_stock, creates a HELD
+	// reservation, and inserts InventoryReserved into outbox_events in one ACID transaction.
+	// Returns domain.ErrOutOfStock if available_stock < Qty or the item does not exist.
+	Reserve(ctx context.Context, params ReserveParams) (domain.Reservation, error)
+
+	// Confirm locks the reservation FOR UPDATE, validates state via CanConfirm, marks CONFIRMED,
+	// decrements reserved_stock, bumps version, and inserts InventoryConfirmed into outbox_events.
+	// Repeated calls on an already CONFIRMED reservation succeed idempotently as a no-op.
+	Confirm(ctx context.Context, params ConfirmParams) (domain.Reservation, error)
+
+	// Release locks the reservation FOR UPDATE, validates state via CanRelease, marks RELEASED,
+	// restores available_stock, decrements reserved_stock, bumps version, and inserts
+	// InventoryReleased into outbox_events. Repeated calls on RELEASED/EXPIRED are no-ops.
+	Release(ctx context.Context, params ReleaseParams) (domain.Reservation, error)
+}
+
+// IDGenerator abstracts UUID generation for reservations and outbox events.
+type IDGenerator interface {
+	NewID() string
+}
+
+// Clock abstracts current UTC time retrieval for deterministic testing of TTLs.
+type Clock interface {
+	Now() time.Time
+}
