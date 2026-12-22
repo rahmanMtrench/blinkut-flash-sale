@@ -155,6 +155,7 @@ type reserveRequest struct {
 
 type reservationResponse struct {
 	ReservationID string    `json:"reservation_id"`
+	UserID        string    `json:"user_id,omitempty"`
 	StoreID       string    `json:"store_id"`
 	ProductID     string    `json:"product_id"`
 	Qty           int       `json:"qty"`
@@ -310,6 +311,7 @@ func (h *Handler) writeDomainError(w http.ResponseWriter, r *http.Request, err e
 func toReservationResponse(res domain.Reservation) reservationResponse {
 	return reservationResponse{
 		ReservationID: res.ID,
+		UserID:        res.UserID,
 		StoreID:       res.StoreID,
 		ProductID:     res.ProductID,
 		Qty:           res.Qty,

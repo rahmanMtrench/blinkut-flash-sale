@@ -280,7 +280,7 @@ func TestRouter_EndToEndCartAndInternalFlows(t *testing.T) {
 	req.Header.Set(auth.HeaderXInternalAuth, internalHdr)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"user_id":"user-42"`) {
 		t.Fatalf("GET /internal/reservations/:id status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 
