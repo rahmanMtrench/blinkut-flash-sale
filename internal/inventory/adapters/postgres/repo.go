@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,11 +54,24 @@ const (
 		)
 		VALUES ($1, $2, $3, $4, $5, 'HELD', $6, $7, $7)`
 
+	querySelectReservation = `
+		SELECT id::text, store_id, product_id, user_id, qty, status, expires_at, created_at, updated_at
+		FROM reservations
+		WHERE id = $1`
+
 	querySelectReservationForUpdate = `
 		SELECT id::text, store_id, product_id, user_id, qty, status, expires_at, created_at, updated_at
 		FROM reservations
 		WHERE id = $1
 		FOR UPDATE`
+
+	queryListExpiredReservationIDs = `
+		SELECT id::text
+		FROM reservations
+		WHERE status = 'HELD' AND expires_at <= $1
+		ORDER BY expires_at
+		LIMIT $2
+		FOR UPDATE SKIP LOCKED`
 
 	queryUpdateReservationStatus = `
 		UPDATE reservations
@@ -300,6 +314,125 @@ func (r *Repository) Release(ctx context.Context, params ports.ReleaseParams) (d
 		return domain.Reservation{}, fmt.Errorf("postgres: release commit: %w", err)
 	}
 	return res, nil
+}
+
+// GetReservation fetches a single reservation by ID without acquiring a row lock.
+// Returns domain.ErrReservationNotFound when no matching row exists.
+func (r *Repository) GetReservation(ctx context.Context, reservationID string) (domain.Reservation, error) {
+	var res domain.Reservation
+	var statusStr string
+	err := r.pool.QueryRow(ctx, querySelectReservation, reservationID).Scan(
+		&res.ID,
+		&res.StoreID,
+		&res.ProductID,
+		&res.UserID,
+		&res.Qty,
+		&statusStr,
+		&res.ExpiresAt,
+		&res.CreatedAt,
+		&res.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Reservation{}, domain.ErrReservationNotFound
+		}
+		return domain.Reservation{}, fmt.Errorf("postgres: get reservation: %w", err)
+	}
+	res.Status = domain.ReservationStatus(statusStr)
+	return res, nil
+}
+
+// ListExpiredReservationIDs returns up to limit HELD reservation IDs whose expires_at <= now,
+// using FOR UPDATE SKIP LOCKED inside a short read transaction so rows locked by concurrent
+// Confirm or Release transactions are skipped.
+func (r *Repository) ListExpiredReservationIDs(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list expired begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.Background())
+	}()
+
+	rows, err := tx.Query(ctx, queryListExpiredReservationIDs, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list expired query: %w", err)
+	}
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("postgres: scan expired id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("postgres: iterate expired ids: %w", err)
+	}
+	rows.Close()
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("postgres: list expired commit: %w", err)
+	}
+	return ids, nil
+}
+
+// ExpireReservation locks the reservation FOR UPDATE, checks CanExpire(params.Now),
+// transitions HELD -> EXPIRED, restores available_stock, decrements reserved_stock,
+// bumps version, and writes InventoryExpired to outbox_events in one ACID transaction.
+func (r *Repository) ExpireReservation(ctx context.Context, params ports.ExpireParams) (bool, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, fmt.Errorf("postgres: expire begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.Background())
+	}()
+
+	res, err := lockReservation(ctx, tx, params.ReservationID)
+	if err != nil {
+		if errors.Is(err, domain.ErrReservationNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	noop, err := res.CanExpire(params.Now)
+	if err != nil {
+		return false, err
+	}
+	if noop {
+		if err := tx.Commit(ctx); err != nil {
+			return false, fmt.Errorf("postgres: expire noop commit: %w", err)
+		}
+		return false, nil
+	}
+
+	if _, err := tx.Exec(ctx, queryUpdateReservationStatus, res.ID, string(domain.StatusExpired), params.Now); err != nil {
+		return false, fmt.Errorf("postgres: update reservation expired: %w", err)
+	}
+	if _, err := tx.Exec(ctx, queryReleaseItemStock, res.Qty, res.StoreID, res.ProductID); err != nil {
+		return false, fmt.Errorf("postgres: expire restore item stock: %w", err)
+	}
+
+	res.Status = domain.StatusExpired
+	res.UpdatedAt = params.Now
+
+	msg, err := params.BuildOutbox(res)
+	if err != nil {
+		return false, err
+	}
+	if err := insertOutbox(ctx, tx, msg); err != nil {
+		return false, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("postgres: expire commit: %w", err)
+	}
+	return true, nil
 }
 
 // lockReservation acquires a PostgreSQL FOR UPDATE row lock on the reservation row

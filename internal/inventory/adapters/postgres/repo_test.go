@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,11 +16,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/adapters/postgres"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/application"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/domain"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"go.uber.org/goleak"
 )
 
@@ -350,5 +354,86 @@ func TestRepository_ConfirmVsReleaseRace(t *testing.T) {
 	}
 	if totalOutbox != 3 {
 		t.Fatalf("expected 3 total outbox events (Seed, Reserve, single Confirm/Release), got %d", totalOutbox)
+	}
+}
+
+// TestTTLReaper_PostgresExpiresAndRestoresStock verifies end-to-end against PostgreSQL
+// that a reservation with TTL=150ms is expired by TTLReaper, restores stock, writes
+// InventoryExpired to outbox_events, and shuts down cleanly without goroutine leaks.
+func TestTTLReaper_PostgresExpiresAndRestoresStock(t *testing.T) {
+	svc, pool := newTestService(t)
+	ctx := correlation.WithContext(context.Background(), "corr-pg-reaper")
+
+	if err := svc.Seed(ctx, "store-reap", "prod-reap", 5); err != nil {
+		t.Fatalf("Seed() error: %v", err)
+	}
+	res, err := svc.Reserve(ctx, "store-reap", "prod-reap", "user-reap", 2, 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Reserve() error: %v", err)
+	}
+
+	repo, err := postgres.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("NewRepository() error: %v", err)
+	}
+	reaper, err := application.NewTTLReaper(repo, uuidGen{}, utcClock{}, application.ReaperConfig{
+		PollInterval: 50 * time.Millisecond,
+		BatchSize:    100,
+		ChannelSize:  256,
+		NumWorkers:   4,
+		JobTimeout:   5 * time.Second,
+		Registerer:   prometheus.NewRegistry(),
+		Logger:       logger.New("inventory", slog.LevelError, io.Discard),
+	})
+	if err != nil {
+		t.Fatalf("NewTTLReaper() error: %v", err)
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- reaper.Run(runCtx)
+	}()
+
+	// Poll up to 8s to account for remote Aiven TLS round-trip latency.
+	deadline := time.Now().Add(8 * time.Second)
+	var expired bool
+	for time.Now().Before(deadline) {
+		got, err := svc.GetReservation(ctx, res.ID)
+		if err == nil && got.Status == domain.StatusExpired {
+			expired = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("TTLReaper.Run() error: %v", err)
+	}
+	if !expired {
+		t.Fatal("reservation did not transition to EXPIRED")
+	}
+
+	var avail, reserved int
+	if err := pool.QueryRow(ctx, `
+		SELECT available_stock, reserved_stock
+		FROM inventory_items
+		WHERE store_id = $1 AND product_id = $2`, "store-reap", "prod-reap",
+	).Scan(&avail, &reserved); err != nil {
+		t.Fatalf("query inventory_items: %v", err)
+	}
+	if avail != 5 || reserved != 0 {
+		t.Fatalf("got stock (avail=%d, reserved=%d), want (5, 0)", avail, reserved)
+	}
+
+	var expiredOutbox int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM outbox_events WHERE event_type = $1`, events.EventTypeInventoryExpired,
+	).Scan(&expiredOutbox); err != nil {
+		t.Fatalf("query outbox_events: %v", err)
+	}
+	if expiredOutbox != 1 {
+		t.Fatalf("got %d InventoryExpired outbox rows, want 1", expiredOutbox)
 	}
 }
