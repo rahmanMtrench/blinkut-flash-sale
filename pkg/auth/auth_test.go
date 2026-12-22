@@ -241,3 +241,20 @@ func TestWebhookAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyWebhookSignature(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{"order_id":"ord-1","status":"succeeded"}`)
+	sig := auth.NewWebhookAuth("", 5*time.Minute).Sign(time.Now().UTC(), body)
+
+	if err := auth.VerifyWebhookSignature(body, sig, ""); err != nil {
+		t.Fatalf("VerifyWebhookSignature(valid) error: %v", err)
+	}
+	if err := auth.VerifyWebhookSignature([]byte(`{"order_id":"tampered"}`), sig, ""); !errors.Is(err, auth.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature on tampered body, got %v", err)
+	}
+	if err := auth.VerifyWebhookSignature(body, sig, "wrong-secret"); !errors.Is(err, auth.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature on wrong secret, got %v", err)
+	}
+}

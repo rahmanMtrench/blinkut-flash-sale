@@ -276,6 +276,12 @@ func (w *WebhookAuth) Sign(ts time.Time, rawBody []byte) string {
 	return fmt.Sprintf("t=%d,v1=%s", unix, hex.EncodeToString(mac.Sum(nil)))
 }
 
+// VerifyWebhookSignature validates an X-Signature header against rawBody and secret
+// using the default 5-minute clock drift window. If secret is empty, DefaultWebhookSecret is used.
+func VerifyWebhookSignature(rawBody []byte, sigHeader, secret string) error {
+	return NewWebhookAuth(secret, defaultMaxDrift).Verify(sigHeader, rawBody, time.Now())
+}
+
 // Verify validates signatureHeader against rawBody and current time now using
 // constant-time comparison and bounded timestamp drift.
 func (w *WebhookAuth) Verify(signatureHeader string, rawBody []byte, now time.Time) error {

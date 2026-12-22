@@ -44,3 +44,21 @@ func PgDeleteExpiredIdempotency(pool *pgxpool.Pool) func(context.Context, time.T
 		return tag.RowsAffected(), nil
 	}
 }
+
+// PgDeleteProcessedWebhooks returns a PruneTask callback that deletes rows from
+// processed_webhooks whose received_at timestamp is strictly older than cutoff.
+func PgDeleteProcessedWebhooks(pool *pgxpool.Pool) func(context.Context, time.Time) (int64, error) {
+	return func(ctx context.Context, cutoff time.Time) (int64, error) {
+		if pool == nil {
+			return 0, errors.New("cleanup: pgxpool must not be nil")
+		}
+		tag, err := pool.Exec(ctx,
+			`DELETE FROM processed_webhooks WHERE received_at < $1`,
+			cutoff,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("cleanup: delete processed_webhooks: %w", err)
+		}
+		return tag.RowsAffected(), nil
+	}
+}
