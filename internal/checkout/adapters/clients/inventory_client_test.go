@@ -43,6 +43,16 @@ func TestInventoryClient_GetReservation(t *testing.T) {
 			})
 		case "/internal/reservations/res-missing":
 			http.Error(w, "not found", http.StatusNotFound)
+		case "/internal/reservations/res-1/confirm":
+			w.WriteHeader(http.StatusOK)
+		case "/internal/reservations/res-expired/confirm":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"inventory: reservation expired"}`))
+		case "/internal/reservations/res-1/release":
+			w.WriteHeader(http.StatusOK)
+		case "/internal/reservations/res-confirmed/release":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"inventory: reservation already confirmed"}`))
 		default:
 			http.Error(w, "boom", http.StatusInternalServerError)
 		}
@@ -68,5 +78,18 @@ func TestInventoryClient_GetReservation(t *testing.T) {
 	_, err = client.GetReservation(ctx, "res-500")
 	if !errors.Is(err, domain.ErrInventoryUnavailable) {
 		t.Fatalf("expected ErrInventoryUnavailable, got %v", err)
+	}
+
+	if err := client.ConfirmReservation(ctx, "res-1", "ord-1"); err != nil {
+		t.Fatalf("ConfirmReservation(res-1) error: %v", err)
+	}
+	if err := client.ConfirmReservation(ctx, "res-expired", "ord-2"); !errors.Is(err, domain.ErrReservationExpired) {
+		t.Fatalf("expected ErrReservationExpired, got %v", err)
+	}
+	if err := client.ReleaseReservation(ctx, "res-1", "failed"); err != nil {
+		t.Fatalf("ReleaseReservation(res-1) error: %v", err)
+	}
+	if err := client.ReleaseReservation(ctx, "res-confirmed", "timeout"); !errors.Is(err, domain.ErrAlreadyConfirmed) {
+		t.Fatalf("expected ErrAlreadyConfirmed, got %v", err)
 	}
 }

@@ -39,6 +39,14 @@ func (c stubInvClient) GetReservation(_ context.Context, _ string) (domain.Reser
 	return c.snap, nil
 }
 
+func (c stubInvClient) ConfirmReservation(context.Context, string, string) error {
+	return nil
+}
+
+func (c stubInvClient) ReleaseReservation(context.Context, string, string) error {
+	return nil
+}
+
 type countingPayProvider struct {
 	calls atomic.Int32
 }
@@ -46,6 +54,10 @@ type countingPayProvider struct {
 func (p *countingPayProvider) InitiatePayment(_ context.Context, req ports.PaymentInitiationRequest) (ports.PaymentInitiationResult, error) {
 	p.calls.Add(1)
 	return ports.PaymentInitiationResult{PaymentIntentID: "pi_" + req.OrderID}, nil
+}
+
+func (p *countingPayProvider) InitiateRefund(context.Context, ports.RefundRequest) error {
+	return nil
 }
 
 // openTestPool connects to PostgreSQL using TEST_CHECKOUT_DB_URL or CHECKOUT_DB_URL,
@@ -200,5 +212,91 @@ func TestRepository_50GoroutineIdempotencyAndOutbox(t *testing.T) {
 	}
 	if okCount.Load()+conflictCount.Load() != workers {
 		t.Fatalf("expected %d total responses, got ok=%d conflict=%d", workers, okCount.Load(), conflictCount.Load())
+	}
+}
+
+func TestRepository_WebhookDeduplicationAndTimeout(t *testing.T) {
+	t.Cleanup(func() {
+		goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck"))
+	})
+
+	pool := openTestPool(t)
+	repo, err := postgres.NewRepository(pool)
+	if err != nil {
+		t.Fatalf("NewRepository() error: %v", err)
+	}
+
+	now := time.Now().UTC()
+	ordID := uuid.NewString()
+	resID := uuid.NewString()
+	ord := domain.Order{
+		ID:            ordID,
+		ReservationID: resID,
+		UserID:        "u-pg",
+		StoreID:       "s-1",
+		ProductID:     "p-1",
+		Qty:           1,
+		AmountCents:   99900,
+		Status:        domain.StatusPaymentPending,
+		CreatedAt:     now.Add(-10 * time.Minute),
+		UpdatedAt:     now.Add(-10 * time.Minute),
+	}
+	if err := repo.CreateOrderWithOutbox(context.Background(), ord, ports.OutboxMessage{
+		ID: uuid.NewString(), Topic: "checkout.events", PartitionKey: "p-1", EventType: "OrderCreated", Payload: []byte(`{}`), Headers: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("CreateOrderWithOutbox() error: %v", err)
+	}
+
+	// 1. Succeeded webhook transitions to CONFIRMED and deduplicates repeat
+	res, err := repo.ProcessSucceededWebhook(context.Background(), ports.SucceededWebhookParams{
+		WebhookID:        "wh-pg-1",
+		OrderID:          ordID,
+		PaymentID:        "pi-pg-1",
+		Now:              now,
+		ConfirmInventory: func(context.Context, domain.Order) error { return nil },
+		BuildConfirmedMsg: func(o domain.Order) (ports.OutboxMessage, error) {
+			return ports.OutboxMessage{ID: uuid.NewString(), Topic: "checkout.events", PartitionKey: o.ProductID, EventType: "OrderConfirmed", Payload: []byte(`{}`), Headers: []byte(`{}`)}, nil
+		},
+		BuildCancelledMsg: func(o domain.Order, _ string) (ports.OutboxMessage, error) {
+			return ports.OutboxMessage{}, nil
+		},
+	})
+	if err != nil || res.Duplicate || res.Order.Status != domain.StatusConfirmed {
+		t.Fatalf("unexpected first ProcessSucceededWebhook: res=%+v err=%v", res, err)
+	}
+
+	dupRes, err := repo.ProcessSucceededWebhook(context.Background(), ports.SucceededWebhookParams{
+		WebhookID: "wh-pg-1",
+		OrderID:   ordID,
+	})
+	if err != nil || !dupRes.Duplicate {
+		t.Fatalf("expected Duplicate=true on repeat webhook, got res=%+v err=%v", dupRes, err)
+	}
+
+	// 2. Stale PAYMENT_PENDING order is returned by ListTimedOutPaymentPendingOrders and failed
+	staleID := uuid.NewString()
+	if err := repo.CreateOrderWithOutbox(context.Background(), domain.Order{
+		ID: staleID, ReservationID: uuid.NewString(), UserID: "u-stale", StoreID: "s-1", ProductID: "p-1", Qty: 1, AmountCents: 99900,
+		Status: domain.StatusPaymentPending, CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
+	}, ports.OutboxMessage{
+		ID: uuid.NewString(), Topic: "checkout.events", PartitionKey: "p-1", EventType: "OrderCreated", Payload: []byte(`{}`), Headers: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("CreateOrderWithOutbox(stale) error: %v", err)
+	}
+
+	list, err := repo.ListTimedOutPaymentPendingOrders(context.Background(), now.Add(-5*time.Minute), 10)
+	if err != nil || len(list) != 1 || list[0].ID != staleID {
+		t.Fatalf("expected [staleID], got %+v err=%v", list, err)
+	}
+	transitioned, err := repo.FailTimedOutOrder(context.Background(), ports.TimeoutFailParams{
+		OrderID: staleID,
+		Reason:  "payment_timeout",
+		Now:     now,
+		BuildOutbox: func(o domain.Order) (ports.OutboxMessage, error) {
+			return ports.OutboxMessage{ID: uuid.NewString(), Topic: "checkout.events", PartitionKey: o.ProductID, EventType: "OrderCancelled", Payload: []byte(`{}`), Headers: []byte(`{}`)}, nil
+		},
+	})
+	if err != nil || !transitioned {
+		t.Fatalf("FailTimedOutOrder() = %v, %v", transitioned, err)
 	}
 }

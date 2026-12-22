@@ -15,6 +15,7 @@ import (
 
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/application"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/domain"
+	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/ports"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/auth"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
@@ -22,14 +23,17 @@ import (
 )
 
 const (
-	headerIdempotencyKey = "Idempotency-Key"
-	maxBodyBytes         = 1 << 20
+	headerIdempotencyKey   = "Idempotency-Key"
+	headerMockPaymentFail  = "X-Mock-Payment-Fail"
+	maxBodyBytes           = 1 << 20
 )
 
 // RouterConfig configures the Checkout Service HTTP router dependencies and probes.
 type RouterConfig struct {
 	Saga           *application.SagaService
 	Guard          *application.IdempotencyGuard
+	Webhook        *application.WebhookProcessor
+	WebhookSecret  string
 	JWTManager     *auth.JWTManager
 	InternalAuth   *auth.InternalAuth
 	ReadinessCheck func(context.Context) error
@@ -41,6 +45,8 @@ type RouterConfig struct {
 type Handler struct {
 	saga           *application.SagaService
 	guard          *application.IdempotencyGuard
+	webhook        *application.WebhookProcessor
+	webhookSecret  string
 	jwt            *auth.JWTManager
 	internalAuth   *auth.InternalAuth
 	readinessCheck func(context.Context) error
@@ -55,9 +61,16 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		cfg.Logger = slog.Default()
 	}
 
+	webhookSecret := cfg.WebhookSecret
+	if webhookSecret == "" {
+		webhookSecret = auth.DefaultWebhookSecret
+	}
+
 	h := &Handler{
 		saga:           cfg.Saga,
 		guard:          cfg.Guard,
+		webhook:        cfg.Webhook,
+		webhookSecret:  webhookSecret,
 		jwt:            cfg.JWTManager,
 		internalAuth:   cfg.InternalAuth,
 		readinessCheck: cfg.ReadinessCheck,
@@ -73,6 +86,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 	mux.Handle("POST /api/checkout", h.requireAuth(http.HandlerFunc(h.handleCheckout)))
 	mux.Handle("GET /api/orders/{id}", h.requireAuth(http.HandlerFunc(h.handleGetOrder)))
+	mux.HandleFunc("POST /api/payments/webhook", h.handlePaymentWebhook)
 
 	var root http.Handler = mux
 	if cfg.RED != nil {
@@ -160,7 +174,10 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.guard.Execute(r.Context(), userID, idempotencyKey, rawBody, func(ctx context.Context) (application.IdempotencyResponse, error) {
+	forceFail := strings.EqualFold(strings.TrimSpace(r.Header.Get(headerMockPaymentFail)), "true")
+	reqCtx := ports.WithForcePaymentFail(r.Context(), forceFail)
+
+	resp, err := h.guard.Execute(reqCtx, userID, idempotencyKey, rawBody, func(ctx context.Context) (application.IdempotencyResponse, error) {
 		result, err := h.saga.StartCheckout(ctx, userID, req.ReservationID, idempotencyKey)
 		if err != nil {
 			return application.IdempotencyResponse{}, err
@@ -199,6 +216,39 @@ func (h *Handler) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, view)
+}
+
+// handlePaymentWebhook verifies X-Signature over raw body bytes BEFORE JSON parsing,
+// flexibly unmarshals provider payloads, and processes payment outcomes idempotently.
+func (h *Handler) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
+	if h.webhook == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "webhook processor not configured")
+		return
+	}
+
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	sigHeader := r.Header.Get(auth.HeaderXSignature)
+	if err := auth.VerifyWebhookSignature(rawBody, sigHeader, h.webhookSecret); err != nil {
+		httpx.WriteError(w, http.StatusUnauthorized, "invalid webhook signature")
+		return
+	}
+
+	wh, err := domain.ParsePaymentWebhook(rawBody)
+	if err != nil {
+		h.writeDomainError(w, r, err)
+		return
+	}
+
+	if err := h.webhook.HandleWebhook(r.Context(), wh); err != nil {
+		h.writeDomainError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"received": true})
 }
 
 func (h *Handler) writeDomainError(w http.ResponseWriter, r *http.Request, err error) {

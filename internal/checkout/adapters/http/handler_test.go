@@ -84,6 +84,26 @@ func (r *memCheckoutRepo) UpdatePaymentIntent(_ context.Context, orderID, paymen
 	return nil
 }
 
+func (r *memCheckoutRepo) ProcessSucceededWebhook(context.Context, ports.SucceededWebhookParams) (ports.SucceededWebhookResult, error) {
+	return ports.SucceededWebhookResult{}, nil
+}
+
+func (r *memCheckoutRepo) BeginFailedWebhookCompensation(context.Context, ports.FailedWebhookParams) (ports.CompensationJob, bool, error) {
+	return ports.CompensationJob{}, false, nil
+}
+
+func (r *memCheckoutRepo) FinalizeCompensation(context.Context, ports.FinalizeCompensationParams) error {
+	return nil
+}
+
+func (r *memCheckoutRepo) ListTimedOutPaymentPendingOrders(context.Context, time.Time, int) ([]domain.Order, error) {
+	return nil, nil
+}
+
+func (r *memCheckoutRepo) FailTimedOutOrder(context.Context, ports.TimeoutFailParams) (bool, error) {
+	return false, nil
+}
+
 func (r *memCheckoutRepo) Acquire(_ context.Context, key, requestHash string, ttl time.Duration) (bool, domain.IdempotencyRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -138,6 +158,14 @@ func (c *mockInvClient) GetReservation(_ context.Context, id string) (domain.Res
 	return s, nil
 }
 
+func (c *mockInvClient) ConfirmReservation(context.Context, string, string) error {
+	return nil
+}
+
+func (c *mockInvClient) ReleaseReservation(context.Context, string, string) error {
+	return nil
+}
+
 type mockPayProvider struct {
 	calls atomic.Int32
 }
@@ -145,6 +173,10 @@ type mockPayProvider struct {
 func (p *mockPayProvider) InitiatePayment(_ context.Context, req ports.PaymentInitiationRequest) (ports.PaymentInitiationResult, error) {
 	p.calls.Add(1)
 	return ports.PaymentInitiationResult{PaymentIntentID: "pi_" + req.OrderID}, nil
+}
+
+func (p *mockPayProvider) InitiateRefund(context.Context, ports.RefundRequest) error {
+	return nil
 }
 
 func setupCheckoutRouter(t *testing.T, invDelay time.Duration) (http.Handler, *auth.JWTManager, *memCheckoutRepo, *mockPayProvider, *application.SagaService) {

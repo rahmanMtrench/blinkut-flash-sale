@@ -2,6 +2,7 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,4 +93,97 @@ func (c *InventoryClient) GetReservation(ctx context.Context, reservationID stri
 		Status:        decoded.Status,
 		ExpiresAt:     decoded.ExpiresAt,
 	}, nil
+}
+
+// ConfirmReservation calls Inventory POST /internal/reservations/:id/confirm.
+// Maps 409 expired/released conflicts to domain.ErrReservationExpired / domain.ErrReservationReleased
+// so Checkout can trigger zero-oversell late-payment refunds.
+func (c *InventoryClient) ConfirmReservation(ctx context.Context, reservationID, orderID string) error {
+	endpoint := fmt.Sprintf("%s/internal/reservations/%s/confirm", c.baseURL, url.PathEscape(reservationID))
+	payload, err := json.Marshal(map[string]string{"order_id": orderID})
+	if err != nil {
+		return fmt.Errorf("%w: marshal confirm: %v", domain.ErrInventoryUnavailable, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("%w: build confirm request: %v", domain.ErrInventoryUnavailable, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	correlation.InjectHTTP(ctx, req)
+	if c.internalAuth != nil {
+		req.Header.Set(auth.HeaderXInternalAuth, c.internalAuth.Sign(c.serviceName, time.Now()))
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrInventoryUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	msg := strings.ToLower(string(body))
+
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return domain.ErrReservationNotFound
+	case http.StatusConflict:
+		if strings.Contains(msg, "expired") {
+			return domain.ErrReservationExpired
+		}
+		if strings.Contains(msg, "released") {
+			return domain.ErrReservationReleased
+		}
+		return domain.ErrReservationNotHeld
+	default:
+		return fmt.Errorf("%w: inventory confirm returned %d: %s", domain.ErrInventoryUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+}
+
+// ReleaseReservation calls Inventory POST /internal/reservations/:id/release.
+// Treats 200 and 404 (or already-released/expired 409) as idempotently released,
+// returns domain.ErrAlreadyConfirmed if already confirmed, and domain.ErrInventoryUnavailable on 5xx/timeout.
+func (c *InventoryClient) ReleaseReservation(ctx context.Context, reservationID, reason string) error {
+	endpoint := fmt.Sprintf("%s/internal/reservations/%s/release", c.baseURL, url.PathEscape(reservationID))
+	payload, err := json.Marshal(map[string]string{"reason": reason})
+	if err != nil {
+		return fmt.Errorf("%w: marshal release: %v", domain.ErrInventoryUnavailable, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("%w: build release request: %v", domain.ErrInventoryUnavailable, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	correlation.InjectHTTP(ctx, req)
+	if c.internalAuth != nil {
+		req.Header.Set(auth.HeaderXInternalAuth, c.internalAuth.Sign(c.serviceName, time.Now()))
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrInventoryUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	msg := strings.ToLower(string(body))
+
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return domain.ErrReservationNotFound
+	case http.StatusConflict:
+		if strings.Contains(msg, "confirmed") {
+			return domain.ErrAlreadyConfirmed
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: inventory release returned %d: %s", domain.ErrInventoryUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 }
