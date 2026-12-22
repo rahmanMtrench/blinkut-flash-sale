@@ -51,7 +51,7 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("parse pgxpool config: %v", err)
 	}
-	cfg.MaxConns = 64
+	cfg.MaxConns = 15
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
