@@ -44,7 +44,7 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 		t.Skip("skipping Postgres integration test: INVENTORY_DB_URL / TEST_INVENTORY_DB_URL not set")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -84,6 +84,10 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 
 func newTestService(t *testing.T) (*application.Service, *pgxpool.Pool) {
 	t.Helper()
+	// Register goleak cleanup first so LIFO t.Cleanup runs pool.Close() before leak detection.
+	t.Cleanup(func() {
+		goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck"))
+	})
 	pool := openTestPool(t)
 	repo, err := postgres.NewRepository(pool)
 	if err != nil {
@@ -99,8 +103,6 @@ func newTestService(t *testing.T) (*application.Service, *pgxpool.Pool) {
 // TestRepository_SeedExpiresPriorHolds verifies that Seed upserts the store and item,
 // bumps version, expires prior HELD reservations, and records InventorySeeded in outbox_events.
 func TestRepository_SeedExpiresPriorHolds(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck"))
-
 	svc, pool := newTestService(t)
 	ctx := correlation.WithContext(context.Background(), "corr-seed-1")
 
@@ -151,8 +153,6 @@ func TestRepository_SeedExpiresPriorHolds(t *testing.T) {
 // TestRepository_ZeroOversell spawns 300 concurrent goroutines synchronized on a barrier
 // against stock=50 and proves exactly 50 unique reservations succeed and 250 fail with ErrOutOfStock.
 func TestRepository_ZeroOversell(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck"))
-
 	svc, pool := newTestService(t)
 	ctx := correlation.WithContext(context.Background(), "corr-oversell-test")
 
@@ -235,8 +235,6 @@ func TestRepository_ZeroOversell(t *testing.T) {
 // against the same reservation_id and asserts exactly one state transition wins, stock
 // math remains invariant, and repeated calls are idempotent.
 func TestRepository_ConfirmVsReleaseRace(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck"))
-
 	svc, pool := newTestService(t)
 	ctx := correlation.WithContext(context.Background(), "corr-race-test")
 
