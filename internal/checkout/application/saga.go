@@ -237,6 +237,7 @@ func (s *SagaService) dispatchPaymentAsync(ctx context.Context, order domain.Ord
 			UserID:         order.UserID,
 			AmountCents:    order.AmountCents,
 			IdempotencyKey: idempotencyKey,
+			ForceFail:      ports.ForcePaymentFailFromContext(ctx),
 		})
 		if err != nil {
 			s.cfg.Logger.WarnContext(payCtx, "async payment initiation failed",

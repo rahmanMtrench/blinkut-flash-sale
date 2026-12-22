@@ -26,6 +26,15 @@ var (
 	// ErrReservationNotHeld indicates the reservation is not in an active HELD state or has expired.
 	ErrReservationNotHeld = errors.New("checkout: reservation is not held")
 
+	// ErrReservationExpired indicates the inventory reservation expired before confirmation.
+	ErrReservationExpired = errors.New("checkout: reservation expired")
+
+	// ErrReservationReleased indicates the inventory reservation was already released before confirmation.
+	ErrReservationReleased = errors.New("checkout: reservation already released")
+
+	// ErrAlreadyConfirmed indicates the inventory reservation was already confirmed and cannot be released.
+	ErrAlreadyConfirmed = errors.New("checkout: reservation already confirmed")
+
 	// ErrOrderNotFound indicates no checkout order exists for the requested ID.
 	ErrOrderNotFound = errors.New("checkout: order not found")
 

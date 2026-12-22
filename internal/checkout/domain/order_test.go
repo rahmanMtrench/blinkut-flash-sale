@@ -150,3 +150,78 @@ func TestReservationSnapshot_ValidateForCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePaymentWebhook(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		body        string
+		wantOrderID string
+		wantOutcome domain.WebhookOutcome
+		wantHasID   bool
+		wantErr     error
+	}{
+		{
+			name:        "standard payload",
+			body:        `{"webhook_id":"wh-1","order_id":"ord-1","payment_id":"pi-1","status":"succeeded"}`,
+			wantOrderID: "ord-1",
+			wantOutcome: domain.WebhookSucceeded,
+			wantHasID:   true,
+		},
+		{
+			name:        "camelCase orderId and event without webhook_id",
+			body:        `{"orderId":"ord-2","event":"payment.succeeded"}`,
+			wantOrderID: "ord-2",
+			wantOutcome: domain.WebhookSucceeded,
+			wantHasID:   true,
+		},
+		{
+			name:        "nested data failed",
+			body:        `{"id":"evt-3","type":"payment_failed","data":{"order_id":"ord-3","reason":"insufficient_funds"}}`,
+			wantOrderID: "ord-3",
+			wantOutcome: domain.WebhookFailed,
+			wantHasID:   true,
+		},
+		{
+			name:    "unsupported status",
+			body:    `{"order_id":"ord-4","status":"pending"}`,
+			wantErr: domain.ErrInvalidInput,
+		},
+		{
+			name:    "missing order_id",
+			body:    `{"status":"succeeded"}`,
+			wantErr: domain.ErrInvalidInput,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := domain.ParsePaymentWebhook([]byte(tc.body))
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got err=%v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.OrderID != tc.wantOrderID || got.Outcome != tc.wantOutcome {
+				t.Fatalf("got %+v, want order=%s outcome=%s", got, tc.wantOrderID, tc.wantOutcome)
+			}
+			if tc.wantHasID && got.WebhookID == "" {
+				t.Fatal("expected non-empty WebhookID")
+			}
+		})
+	}
+
+	// Verify deterministic sha256 fallback for identical raw payloads without webhook_id
+	raw := []byte(`{"orderId":"ord-det","event":"payment.succeeded"}`)
+	w1, _ := domain.ParsePaymentWebhook(raw)
+	w2, _ := domain.ParsePaymentWebhook(raw)
+	if w1.WebhookID != w2.WebhookID || len(w1.WebhookID) != 64 {
+		t.Fatalf("expected deterministic 64-char sha256 webhook_id, got %q vs %q", w1.WebhookID, w2.WebhookID)
+	}
+}

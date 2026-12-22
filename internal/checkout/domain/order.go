@@ -1,6 +1,9 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -149,4 +152,98 @@ func ValidateOrderID(orderID string) error {
 		return fmt.Errorf("%w: order_id is required", ErrInvalidInput)
 	}
 	return nil
+}
+
+// WebhookOutcome represents the normalized payment settlement outcome from a webhook.
+type WebhookOutcome string
+
+const (
+	// WebhookSucceeded indicates payment authorization and capture succeeded.
+	WebhookSucceeded WebhookOutcome = "SUCCEEDED"
+	// WebhookFailed indicates payment authorization or capture failed or was declined.
+	WebhookFailed WebhookOutcome = "FAILED"
+)
+
+// PaymentWebhook represents a normalized, verified payment provider webhook event.
+type PaymentWebhook struct {
+	WebhookID string
+	OrderID   string
+	PaymentID string
+	Outcome   WebhookOutcome
+	Reason    string
+}
+
+// ParsePaymentWebhook flexibly unmarshals a payment webhook JSON payload, accepting
+// order_id/orderId (including nested data.*), status/event/type variants, and
+// webhook_id/id/event_id (falling back to hex(sha256(rawBody)) when omitted).
+func ParsePaymentWebhook(rawBody []byte) (PaymentWebhook, error) {
+	if len(strings.TrimSpace(string(rawBody))) == 0 {
+		return PaymentWebhook{}, fmt.Errorf("%w: empty webhook body", ErrInvalidInput)
+	}
+
+	var root map[string]any
+	if err := json.Unmarshal(rawBody, &root); err != nil || root == nil {
+		return PaymentWebhook{}, fmt.Errorf("%w: invalid webhook json", ErrInvalidInput)
+	}
+
+	var data map[string]any
+	if nested, ok := root["data"].(map[string]any); ok {
+		data = nested
+	}
+
+	orderID := firstStringField(root, data, "order_id", "orderId")
+	if orderID == "" {
+		return PaymentWebhook{}, fmt.Errorf("%w: order_id is required", ErrInvalidInput)
+	}
+
+	rawStatus := strings.ToLower(firstStringField(root, data, "status", "event", "type"))
+	var outcome WebhookOutcome
+	switch rawStatus {
+	case "succeeded", "paid", "confirmed", "payment.succeeded", "payment_succeeded":
+		outcome = WebhookSucceeded
+	case "failed", "declined", "cancelled", "canceled", "payment.failed", "payment_failed":
+		outcome = WebhookFailed
+	default:
+		return PaymentWebhook{}, fmt.Errorf("%w: unsupported webhook status %q", ErrInvalidInput, rawStatus)
+	}
+
+	webhookID := firstStringField(root, data, "webhook_id", "id", "event_id")
+	if webhookID == "" {
+		sum := sha256.Sum256(rawBody)
+		webhookID = hex.EncodeToString(sum[:])
+	}
+
+	paymentID := firstStringField(root, data, "payment_id", "payment_intent_id", "paymentId")
+	reason := firstStringField(root, data, "reason", "failure_reason")
+	if outcome == WebhookFailed && reason == "" {
+		reason = "payment_failed"
+	}
+
+	return PaymentWebhook{
+		WebhookID: webhookID,
+		OrderID:   orderID,
+		PaymentID: paymentID,
+		Outcome:   outcome,
+		Reason:    reason,
+	}, nil
+}
+
+func firstStringField(root, data map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := root[k].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	if data != nil {
+		for _, k := range keys {
+			if s, ok := data[k].(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
 }

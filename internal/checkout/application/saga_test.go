@@ -80,6 +80,26 @@ func (r *memOrderRepo) UpdatePaymentIntent(_ context.Context, orderID, paymentIn
 	return nil
 }
 
+func (r *memOrderRepo) ProcessSucceededWebhook(context.Context, ports.SucceededWebhookParams) (ports.SucceededWebhookResult, error) {
+	return ports.SucceededWebhookResult{}, nil
+}
+
+func (r *memOrderRepo) BeginFailedWebhookCompensation(context.Context, ports.FailedWebhookParams) (ports.CompensationJob, bool, error) {
+	return ports.CompensationJob{}, false, nil
+}
+
+func (r *memOrderRepo) FinalizeCompensation(context.Context, ports.FinalizeCompensationParams) error {
+	return nil
+}
+
+func (r *memOrderRepo) ListTimedOutPaymentPendingOrders(context.Context, time.Time, int) ([]domain.Order, error) {
+	return nil, nil
+}
+
+func (r *memOrderRepo) FailTimedOutOrder(context.Context, ports.TimeoutFailParams) (bool, error) {
+	return false, nil
+}
+
 type stubInventoryClient struct {
 	mu           sync.Mutex
 	reservations map[string]domain.ReservationSnapshot
@@ -105,6 +125,14 @@ func (c *stubInventoryClient) GetReservation(ctx context.Context, reservationID 
 	return snap, nil
 }
 
+func (c *stubInventoryClient) ConfirmReservation(context.Context, string, string) error {
+	return nil
+}
+
+func (c *stubInventoryClient) ReleaseReservation(context.Context, string, string) error {
+	return nil
+}
+
 type stubPaymentProvider struct {
 	calls atomic.Int32
 	reqs  chan ports.PaymentInitiationRequest
@@ -120,6 +148,10 @@ func (p *stubPaymentProvider) InitiatePayment(_ context.Context, req ports.Payme
 		return ports.PaymentInitiationResult{}, p.err
 	}
 	return ports.PaymentInitiationResult{PaymentIntentID: "pi_" + req.OrderID}, nil
+}
+
+func (p *stubPaymentProvider) InitiateRefund(context.Context, ports.RefundRequest) error {
+	return nil
 }
 
 func TestSagaService_StartCheckoutAndGetOrder(t *testing.T) {
