@@ -83,7 +83,21 @@ func (r *memRepo) Seed(_ context.Context, p ports.SeedParams) (ports.SeedResult,
 			res.Status = domain.StatusExpired
 		}
 	}
-	r.outbox = append(r.outbox, p.Outbox)
+	outboxMsg := p.Outbox
+	if p.BuildOutbox != nil {
+		var err error
+		outboxMsg, err = p.BuildOutbox(ports.StockSnapshot{
+			Name:           item.Name,
+			PriceCents:     item.PriceCents,
+			IsFlashSale:    item.IsFlashSale,
+			AvailableStock: item.AvailableStock,
+			Version:        item.Version,
+		})
+		if err != nil {
+			return ports.SeedResult{}, err
+		}
+	}
+	r.outbox = append(r.outbox, outboxMsg)
 
 	return ports.SeedResult{
 		StoreID:        item.StoreID,
@@ -119,7 +133,18 @@ func (r *memRepo) Reserve(_ context.Context, p ports.ReserveParams) (domain.Rese
 		UpdatedAt: p.Now,
 	}
 	r.reservations[res.ID] = &res
-	r.outbox = append(r.outbox, p.Outbox)
+	outboxMsg := p.Outbox
+	if p.BuildOutbox != nil {
+		var err error
+		outboxMsg, err = p.BuildOutbox(ports.StockSnapshot{
+			AvailableStock: item.AvailableStock,
+			Version:        item.Version,
+		})
+		if err != nil {
+			return domain.Reservation{}, err
+		}
+	}
+	r.outbox = append(r.outbox, outboxMsg)
 	return res, nil
 }
 
@@ -146,7 +171,15 @@ func (r *memRepo) Confirm(_ context.Context, p ports.ConfirmParams) (domain.Rese
 	item.Version++
 	item.UpdatedAt = p.Now
 
-	msg, err := p.BuildOutbox(*res)
+	var msg ports.OutboxMessage
+	if p.BuildOutboxWithStock != nil {
+		msg, err = p.BuildOutboxWithStock(*res, ports.StockSnapshot{
+			AvailableStock: item.AvailableStock,
+			Version:        item.Version,
+		})
+	} else {
+		msg, err = p.BuildOutbox(*res)
+	}
 	if err != nil {
 		return domain.Reservation{}, err
 	}
@@ -178,7 +211,15 @@ func (r *memRepo) Release(_ context.Context, p ports.ReleaseParams) (domain.Rese
 	item.Version++
 	item.UpdatedAt = p.Now
 
-	msg, err := p.BuildOutbox(*res)
+	var msg ports.OutboxMessage
+	if p.BuildOutboxWithStock != nil {
+		msg, err = p.BuildOutboxWithStock(*res, ports.StockSnapshot{
+			AvailableStock: item.AvailableStock,
+			Version:        item.Version,
+		})
+	} else {
+		msg, err = p.BuildOutbox(*res)
+	}
 	if err != nil {
 		return domain.Reservation{}, err
 	}
@@ -234,7 +275,15 @@ func (r *memRepo) ExpireReservation(_ context.Context, p ports.ExpireParams) (bo
 	item.Version++
 	item.UpdatedAt = p.Now
 
-	msg, err := p.BuildOutbox(*res)
+	var msg ports.OutboxMessage
+	if p.BuildOutboxWithStock != nil {
+		msg, err = p.BuildOutboxWithStock(*res, ports.StockSnapshot{
+			AvailableStock: item.AvailableStock,
+			Version:        item.Version,
+		})
+	} else {
+		msg, err = p.BuildOutbox(*res)
+	}
 	if err != nil {
 		return false, err
 	}

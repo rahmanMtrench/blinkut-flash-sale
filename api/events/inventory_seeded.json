@@ -12,7 +12,11 @@
         "store_id": { "type": "string", "minLength": 1 },
         "product_id": { "type": "string", "minLength": 1 },
         "stock": { "type": "integer", "minimum": 0 },
-        "price_paise": { "type": "integer", "minimum": 0 }
+        "price_paise": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "is_flash_sale": { "type": "boolean" },
+        "available_stock": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     }

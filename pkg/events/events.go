@@ -20,6 +20,21 @@ const (
 
 	// SchemaVersionV1 is the current semantic contract version for all Blinkut domain events.
 	SchemaVersionV1 = "1.0"
+
+	// HeaderSimulateFail triggers a simulated transient/poison-pill failure in Notifier for DLQ testing.
+	HeaderSimulateFail = "X-Simulate-Fail"
+	// HeaderReplayed marks records re-published from blinkut.dlq by the replay CLI.
+	HeaderReplayed = "X-Replayed"
+	// HeaderOriginalTopic records the source topic on DLQ messages.
+	HeaderOriginalTopic = "X-Original-Topic"
+	// HeaderOriginalPartition records the source partition on DLQ messages.
+	HeaderOriginalPartition = "X-Original-Partition"
+	// HeaderOriginalOffset records the source offset on DLQ messages.
+	HeaderOriginalOffset = "X-Original-Offset"
+	// HeaderFailureReason records the terminal error reason on DLQ messages.
+	HeaderFailureReason = "X-Failure-Reason"
+	// HeaderFailedAt records the RFC3339 failure timestamp on DLQ messages.
+	HeaderFailedAt = "X-Failed-At"
 )
 
 const (
@@ -95,47 +110,59 @@ func NewEnvelope(
 
 // InventorySeeded is the payload for EventTypeInventorySeeded.
 type InventorySeeded struct {
-	StoreID    string `json:"store_id"`
-	ProductID  string `json:"product_id"`
-	Stock      int    `json:"stock"`
-	PricePaise int64  `json:"price_paise,omitempty"`
+	StoreID        string `json:"store_id"`
+	ProductID      string `json:"product_id"`
+	Stock          int    `json:"stock"`
+	PricePaise     int64  `json:"price_paise,omitempty"`
+	Name           string `json:"name,omitempty"`
+	IsFlashSale    *bool  `json:"is_flash_sale,omitempty"`
+	AvailableStock *int   `json:"available_stock,omitempty"`
+	Version        int64  `json:"version,omitempty"`
 }
 
 // InventoryReserved is the payload for EventTypeInventoryReserved.
 type InventoryReserved struct {
-	ReservationID string    `json:"reservation_id"`
-	UserID        string    `json:"user_id"`
-	StoreID       string    `json:"store_id"`
-	ProductID     string    `json:"product_id"`
-	Quantity      int       `json:"quantity"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ReservationID  string    `json:"reservation_id"`
+	UserID         string    `json:"user_id"`
+	StoreID        string    `json:"store_id"`
+	ProductID      string    `json:"product_id"`
+	Quantity       int       `json:"quantity"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	AvailableStock *int      `json:"available_stock,omitempty"`
+	Version        int64     `json:"version,omitempty"`
 }
 
 // InventoryConfirmed is the payload for EventTypeInventoryConfirmed.
 type InventoryConfirmed struct {
-	ReservationID string `json:"reservation_id"`
-	OrderID       string `json:"order_id"`
-	StoreID       string `json:"store_id"`
-	ProductID     string `json:"product_id"`
-	Quantity      int    `json:"quantity"`
+	ReservationID  string `json:"reservation_id"`
+	OrderID        string `json:"order_id"`
+	StoreID        string `json:"store_id"`
+	ProductID      string `json:"product_id"`
+	Quantity       int    `json:"quantity"`
+	AvailableStock *int   `json:"available_stock,omitempty"`
+	Version        int64  `json:"version,omitempty"`
 }
 
 // InventoryReleased is the payload for EventTypeInventoryReleased.
 type InventoryReleased struct {
-	ReservationID string `json:"reservation_id"`
-	StoreID       string `json:"store_id"`
-	ProductID     string `json:"product_id"`
-	Quantity      int    `json:"quantity"`
-	Reason        string `json:"reason"`
+	ReservationID  string `json:"reservation_id"`
+	StoreID        string `json:"store_id"`
+	ProductID      string `json:"product_id"`
+	Quantity       int    `json:"quantity"`
+	Reason         string `json:"reason"`
+	AvailableStock *int   `json:"available_stock,omitempty"`
+	Version        int64  `json:"version,omitempty"`
 }
 
 // InventoryExpired is the payload for EventTypeInventoryExpired.
 type InventoryExpired struct {
-	ReservationID string    `json:"reservation_id"`
-	StoreID       string    `json:"store_id"`
-	ProductID     string    `json:"product_id"`
-	Quantity      int       `json:"quantity"`
-	ExpiredAt     time.Time `json:"expired_at"`
+	ReservationID  string    `json:"reservation_id"`
+	StoreID        string    `json:"store_id"`
+	ProductID      string    `json:"product_id"`
+	Quantity       int       `json:"quantity"`
+	ExpiredAt      time.Time `json:"expired_at"`
+	AvailableStock *int      `json:"available_stock,omitempty"`
+	Version        int64     `json:"version,omitempty"`
 }
 
 // OrderCreated is the payload for EventTypeOrderCreated.
@@ -180,4 +207,19 @@ type OrderCancelled struct {
 	StoreID       string `json:"store_id"`
 	ProductID     string `json:"product_id"`
 	Reason        string `json:"reason"`
+}
+
+// DLQMessage wraps a dead-lettered Kafka record published to blinkut.dlq with failure
+// provenance metadata and the original message payload for inspection and replay.
+type DLQMessage struct {
+	OriginalTopic     string          `json:"original_topic"`
+	OriginalPartition int32           `json:"original_partition"`
+	OriginalOffset    int64           `json:"original_offset"`
+	PartitionKey      string          `json:"partition_key"`
+	EventType         string          `json:"event_type,omitempty"`
+	EventID           string          `json:"event_id,omitempty"`
+	ErrorReason       string          `json:"error_reason"`
+	FailedAt          time.Time       `json:"failed_at"`
+	OriginalMessage   json.RawMessage `json:"original_message,omitempty"`
+	OriginalRawBase64 string          `json:"original_raw_base64,omitempty"`
 }

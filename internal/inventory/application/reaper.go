@@ -200,7 +200,8 @@ func (r *TTLReaper) runWorker(ctx context.Context, jobs <-chan uuid.UUID, wg *sy
 		expired, err := r.repo.ExpireReservation(jobCtx, ports.ExpireParams{
 			ReservationID: id.String(),
 			Now:           now,
-			BuildOutbox: func(res domain.Reservation) (ports.OutboxMessage, error) {
+			BuildOutboxWithStock: func(res domain.Reservation, snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+				avail := snap.AvailableStock
 				return buildOutboxMessage(
 					eventID,
 					events.EventTypeInventoryExpired,
@@ -210,11 +211,13 @@ func (r *TTLReaper) runWorker(ctx context.Context, jobs <-chan uuid.UUID, wg *sy
 					corrID,
 					now,
 					events.InventoryExpired{
-						ReservationID: res.ID,
-						StoreID:       res.StoreID,
-						ProductID:     res.ProductID,
-						Quantity:      res.Qty,
-						ExpiredAt:     now,
+						ReservationID:  res.ID,
+						StoreID:        res.StoreID,
+						ProductID:      res.ProductID,
+						Quantity:       res.Qty,
+						ExpiredAt:      now,
+						AvailableStock: &avail,
+						Version:        snap.Version,
 					},
 				)
 			},

@@ -13,7 +13,9 @@
         "order_id": { "type": "string", "minLength": 1 },
         "store_id": { "type": "string", "minLength": 1 },
         "product_id": { "type": "string", "minLength": 1 },
-        "quantity": { "type": "integer", "minimum": 1 }
+        "quantity": { "type": "integer", "minimum": 1 },
+        "available_stock": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     }

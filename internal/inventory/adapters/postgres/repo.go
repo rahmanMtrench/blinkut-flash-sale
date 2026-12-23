@@ -32,7 +32,7 @@ const (
 		    reserved_stock  = 0,
 		    version         = inventory_items.version + 1,
 		    updated_at      = NOW()
-		RETURNING total_stock, available_stock, version`
+		RETURNING total_stock, available_stock, version, name, price_cents, is_flash_sale`
 
 	queryExpirePriorHeld = `
 		UPDATE reservations
@@ -83,7 +83,8 @@ const (
 		SET reserved_stock = reserved_stock - $1,
 		    version        = version + 1,
 		    updated_at     = NOW()
-		WHERE store_id = $2 AND product_id = $3`
+		WHERE store_id = $2 AND product_id = $3
+		RETURNING available_stock, version`
 
 	queryReleaseItemStock = `
 		UPDATE inventory_items
@@ -91,7 +92,8 @@ const (
 		    reserved_stock  = reserved_stock - $1,
 		    version         = version + 1,
 		    updated_at      = NOW()
-		WHERE store_id = $2 AND product_id = $3`
+		WHERE store_id = $2 AND product_id = $3
+		RETURNING available_stock, version`
 
 	queryInsertOutbox = `
 		INSERT INTO outbox_events (id, topic, partition_key, event_type, payload, headers)
@@ -136,16 +138,27 @@ func (r *Repository) Seed(ctx context.Context, params ports.SeedParams) (ports.S
 		StoreID:   params.StoreID,
 		ProductID: params.ProductID,
 	}
+	var snap ports.StockSnapshot
 	if err := tx.QueryRow(ctx, queryUpsertInventoryItem, params.StoreID, params.ProductID, params.Stock).
-		Scan(&res.TotalStock, &res.AvailableStock, &res.Version); err != nil {
+		Scan(&res.TotalStock, &res.AvailableStock, &res.Version, &snap.Name, &snap.PriceCents, &snap.IsFlashSale); err != nil {
 		return ports.SeedResult{}, fmt.Errorf("postgres: upsert inventory_item: %w", err)
 	}
+	snap.AvailableStock = res.AvailableStock
+	snap.Version = res.Version
 
 	if _, err := tx.Exec(ctx, queryExpirePriorHeld, params.StoreID, params.ProductID); err != nil {
 		return ports.SeedResult{}, fmt.Errorf("postgres: expire prior held reservations: %w", err)
 	}
 
-	if err := insertOutbox(ctx, tx, params.Outbox); err != nil {
+	outboxMsg := params.Outbox
+	if params.BuildOutbox != nil {
+		var bErr error
+		outboxMsg, bErr = params.BuildOutbox(snap)
+		if bErr != nil {
+			return ports.SeedResult{}, bErr
+		}
+	}
+	if err := insertOutbox(ctx, tx, outboxMsg); err != nil {
 		return ports.SeedResult{}, err
 	}
 
@@ -190,7 +203,18 @@ func (r *Repository) Reserve(ctx context.Context, params ports.ReserveParams) (d
 		return domain.Reservation{}, fmt.Errorf("postgres: insert reservation: %w", err)
 	}
 
-	if err := insertOutbox(ctx, tx, params.Outbox); err != nil {
+	outboxMsg := params.Outbox
+	if params.BuildOutbox != nil {
+		var bErr error
+		outboxMsg, bErr = params.BuildOutbox(ports.StockSnapshot{
+			AvailableStock: availAfter,
+			Version:        versionAfter,
+		})
+		if bErr != nil {
+			return domain.Reservation{}, bErr
+		}
+	}
+	if err := insertOutbox(ctx, tx, outboxMsg); err != nil {
 		return domain.Reservation{}, err
 	}
 
@@ -242,14 +266,21 @@ func (r *Repository) Confirm(ctx context.Context, params ports.ConfirmParams) (d
 	if _, err := tx.Exec(ctx, queryUpdateReservationStatus, res.ID, string(domain.StatusConfirmed), params.Now); err != nil {
 		return domain.Reservation{}, fmt.Errorf("postgres: update reservation confirmed: %w", err)
 	}
-	if _, err := tx.Exec(ctx, queryConfirmItemStock, res.Qty, res.StoreID, res.ProductID); err != nil {
+	var snap ports.StockSnapshot
+	if err := tx.QueryRow(ctx, queryConfirmItemStock, res.Qty, res.StoreID, res.ProductID).
+		Scan(&snap.AvailableStock, &snap.Version); err != nil {
 		return domain.Reservation{}, fmt.Errorf("postgres: confirm item stock: %w", err)
 	}
 
 	res.Status = domain.StatusConfirmed
 	res.UpdatedAt = params.Now
 
-	msg, err := params.BuildOutbox(res)
+	var msg ports.OutboxMessage
+	if params.BuildOutboxWithStock != nil {
+		msg, err = params.BuildOutboxWithStock(res, snap)
+	} else {
+		msg, err = params.BuildOutbox(res)
+	}
 	if err != nil {
 		return domain.Reservation{}, err
 	}
@@ -295,14 +326,21 @@ func (r *Repository) Release(ctx context.Context, params ports.ReleaseParams) (d
 	if _, err := tx.Exec(ctx, queryUpdateReservationStatus, res.ID, string(domain.StatusReleased), params.Now); err != nil {
 		return domain.Reservation{}, fmt.Errorf("postgres: update reservation released: %w", err)
 	}
-	if _, err := tx.Exec(ctx, queryReleaseItemStock, res.Qty, res.StoreID, res.ProductID); err != nil {
+	var snap ports.StockSnapshot
+	if err := tx.QueryRow(ctx, queryReleaseItemStock, res.Qty, res.StoreID, res.ProductID).
+		Scan(&snap.AvailableStock, &snap.Version); err != nil {
 		return domain.Reservation{}, fmt.Errorf("postgres: release item stock: %w", err)
 	}
 
 	res.Status = domain.StatusReleased
 	res.UpdatedAt = params.Now
 
-	msg, err := params.BuildOutbox(res)
+	var msg ports.OutboxMessage
+	if params.BuildOutboxWithStock != nil {
+		msg, err = params.BuildOutboxWithStock(res, snap)
+	} else {
+		msg, err = params.BuildOutbox(res)
+	}
 	if err != nil {
 		return domain.Reservation{}, err
 	}
@@ -414,14 +452,21 @@ func (r *Repository) ExpireReservation(ctx context.Context, params ports.ExpireP
 	if _, err := tx.Exec(ctx, queryUpdateReservationStatus, res.ID, string(domain.StatusExpired), params.Now); err != nil {
 		return false, fmt.Errorf("postgres: update reservation expired: %w", err)
 	}
-	if _, err := tx.Exec(ctx, queryReleaseItemStock, res.Qty, res.StoreID, res.ProductID); err != nil {
+	var snap ports.StockSnapshot
+	if err := tx.QueryRow(ctx, queryReleaseItemStock, res.Qty, res.StoreID, res.ProductID).
+		Scan(&snap.AvailableStock, &snap.Version); err != nil {
 		return false, fmt.Errorf("postgres: expire restore item stock: %w", err)
 	}
 
 	res.Status = domain.StatusExpired
 	res.UpdatedAt = params.Now
 
-	msg, err := params.BuildOutbox(res)
+	var msg ports.OutboxMessage
+	if params.BuildOutboxWithStock != nil {
+		msg, err = params.BuildOutboxWithStock(res, snap)
+	} else {
+		msg, err = params.BuildOutbox(res)
+	}
 	if err != nil {
 		return false, err
 	}

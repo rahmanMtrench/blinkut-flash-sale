@@ -20,15 +20,26 @@ type OutboxMessage struct {
 	Headers      []byte
 }
 
-// SeedParams carries validated inputs and the pre-built InventorySeeded outbox record
+// StockSnapshot captures post-mutation inventory_items columns inside a transaction
+// so outbox events embed authoritative version, stock, and product metadata.
+type StockSnapshot struct {
+	Name           string
+	PriceCents     int
+	IsFlashSale    bool
+	AvailableStock int
+	Version        int64
+}
+
+// SeedParams carries validated inputs and the outbox builder/record
 // for an atomic store/product stock reset.
 type SeedParams struct {
-	StoreID   string
-	StoreName string
-	StoreCity string
-	ProductID string
-	Stock     int
-	Outbox    OutboxMessage
+	StoreID     string
+	StoreName   string
+	StoreCity   string
+	ProductID   string
+	Stock       int
+	Outbox      OutboxMessage
+	BuildOutbox func(StockSnapshot) (OutboxMessage, error)
 }
 
 // SeedResult reports the resulting stock ledger state after an atomic Seed transaction.
@@ -40,8 +51,8 @@ type SeedResult struct {
 	Version        int64
 }
 
-// ReserveParams carries validated inputs, reservation metadata, and the pre-built
-// InventoryReserved outbox record for an atomic reservation hold.
+// ReserveParams carries validated inputs, reservation metadata, and the outbox builder/record
+// for an atomic reservation hold.
 type ReserveParams struct {
 	ReservationID string
 	StoreID       string
@@ -51,36 +62,44 @@ type ReserveParams struct {
 	ExpiresAt     time.Time
 	Now           time.Time
 	Outbox        OutboxMessage
+	BuildOutbox   func(StockSnapshot) (OutboxMessage, error)
 }
 
 // OutboxFactory constructs an OutboxMessage once a transactional row lock has revealed
 // the exact StoreID, ProductID, and Qty of the locked reservation.
 type OutboxFactory func(res domain.Reservation) (OutboxMessage, error)
 
+// OutboxWithStockFactory constructs an OutboxMessage using both the locked reservation
+// and the post-mutation StockSnapshot (authoritative available_stock and version).
+type OutboxWithStockFactory func(res domain.Reservation, stock StockSnapshot) (OutboxMessage, error)
+
 // ConfirmParams carries inputs required to transition a HELD reservation to CONFIRMED
 // inside a FOR UPDATE transaction.
 type ConfirmParams struct {
-	ReservationID string
-	OrderID       string
-	Now           time.Time
-	BuildOutbox   OutboxFactory
+	ReservationID       string
+	OrderID             string
+	Now                 time.Time
+	BuildOutbox         OutboxFactory
+	BuildOutboxWithStock OutboxWithStockFactory
 }
 
 // ReleaseParams carries inputs required to transition a HELD reservation to RELEASED
 // inside a FOR UPDATE transaction.
 type ReleaseParams struct {
-	ReservationID string
-	Reason        string
-	Now           time.Time
-	BuildOutbox   OutboxFactory
+	ReservationID       string
+	Reason              string
+	Now                 time.Time
+	BuildOutbox         OutboxFactory
+	BuildOutboxWithStock OutboxWithStockFactory
 }
 
 // ExpireParams carries inputs required to transition an expired HELD reservation to
 // EXPIRED inside a FOR UPDATE transaction.
 type ExpireParams struct {
-	ReservationID string
-	Now           time.Time
-	BuildOutbox   OutboxFactory
+	ReservationID       string
+	Now                 time.Time
+	BuildOutbox         OutboxFactory
+	BuildOutboxWithStock OutboxWithStockFactory
 }
 
 // InventoryRepository abstracts ACID transactional persistence for dark store inventory

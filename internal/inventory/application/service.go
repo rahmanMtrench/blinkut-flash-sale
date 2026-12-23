@@ -55,31 +55,35 @@ func (s *Service) Seed(ctx context.Context, storeID, productID string, stock int
 	eventID := s.ids.NewID()
 	aggID := fmt.Sprintf("%s:%s", storeID, productID)
 
-	outboxMsg, err := buildOutboxMessage(
-		eventID,
-		events.EventTypeInventorySeeded,
-		aggID,
-		productID,
-		storeID,
-		corrID,
-		now,
-		events.InventorySeeded{
-			StoreID:   storeID,
-			ProductID: productID,
-			Stock:     stock,
-		},
-	)
-	if err != nil {
-		return err
-	}
-
-	_, err = s.repo.Seed(ctx, ports.SeedParams{
+	_, err := s.repo.Seed(ctx, ports.SeedParams{
 		StoreID:   storeID,
 		StoreName: fmt.Sprintf("Dark Store %s", storeID),
 		StoreCity: "Unknown",
 		ProductID: productID,
 		Stock:     stock,
-		Outbox:    outboxMsg,
+		BuildOutbox: func(snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+			avail := snap.AvailableStock
+			flash := snap.IsFlashSale
+			return buildOutboxMessage(
+				eventID,
+				events.EventTypeInventorySeeded,
+				aggID,
+				productID,
+				storeID,
+				corrID,
+				now,
+				events.InventorySeeded{
+					StoreID:        storeID,
+					ProductID:      productID,
+					Stock:          stock,
+					PricePaise:     int64(snap.PriceCents),
+					Name:           snap.Name,
+					IsFlashSale:    &flash,
+					AvailableStock: &avail,
+					Version:        snap.Version,
+				},
+			)
+		},
 	})
 	return err
 }
@@ -103,27 +107,6 @@ func (s *Service) Reserve(
 	eventID := s.ids.NewID()
 	expiresAt := now.Add(ttl)
 
-	outboxMsg, err := buildOutboxMessage(
-		eventID,
-		events.EventTypeInventoryReserved,
-		resID,
-		productID,
-		storeID,
-		corrID,
-		now,
-		events.InventoryReserved{
-			ReservationID: resID,
-			UserID:        userID,
-			StoreID:       storeID,
-			ProductID:     productID,
-			Quantity:      qty,
-			ExpiresAt:     expiresAt,
-		},
-	)
-	if err != nil {
-		return domain.Reservation{}, err
-	}
-
 	return s.repo.Reserve(ctx, ports.ReserveParams{
 		ReservationID: resID,
 		StoreID:       storeID,
@@ -132,7 +115,28 @@ func (s *Service) Reserve(
 		Qty:           qty,
 		ExpiresAt:     expiresAt,
 		Now:           now,
-		Outbox:        outboxMsg,
+		BuildOutbox: func(snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+			avail := snap.AvailableStock
+			return buildOutboxMessage(
+				eventID,
+				events.EventTypeInventoryReserved,
+				resID,
+				productID,
+				storeID,
+				corrID,
+				now,
+				events.InventoryReserved{
+					ReservationID:  resID,
+					UserID:         userID,
+					StoreID:        storeID,
+					ProductID:      productID,
+					Quantity:       qty,
+					ExpiresAt:      expiresAt,
+					AvailableStock: &avail,
+					Version:        snap.Version,
+				},
+			)
+		},
 	})
 }
 
@@ -158,7 +162,8 @@ func (s *Service) Confirm(ctx context.Context, reservationID string, orderID ...
 		ReservationID: reservationID,
 		OrderID:       resolvedOrderID,
 		Now:           now,
-		BuildOutbox: func(res domain.Reservation) (ports.OutboxMessage, error) {
+		BuildOutboxWithStock: func(res domain.Reservation, snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+			avail := snap.AvailableStock
 			return buildOutboxMessage(
 				eventID,
 				events.EventTypeInventoryConfirmed,
@@ -168,11 +173,13 @@ func (s *Service) Confirm(ctx context.Context, reservationID string, orderID ...
 				corrID,
 				now,
 				events.InventoryConfirmed{
-					ReservationID: res.ID,
-					OrderID:       resolvedOrderID,
-					StoreID:       res.StoreID,
-					ProductID:     res.ProductID,
-					Quantity:      res.Qty,
+					ReservationID:  res.ID,
+					OrderID:        resolvedOrderID,
+					StoreID:        res.StoreID,
+					ProductID:      res.ProductID,
+					Quantity:       res.Qty,
+					AvailableStock: &avail,
+					Version:        snap.Version,
 				},
 			)
 		},
@@ -195,7 +202,8 @@ func (s *Service) Release(ctx context.Context, reservationID, reason string) (do
 		ReservationID: reservationID,
 		Reason:        reason,
 		Now:           now,
-		BuildOutbox: func(res domain.Reservation) (ports.OutboxMessage, error) {
+		BuildOutboxWithStock: func(res domain.Reservation, snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+			avail := snap.AvailableStock
 			return buildOutboxMessage(
 				eventID,
 				events.EventTypeInventoryReleased,
@@ -205,11 +213,13 @@ func (s *Service) Release(ctx context.Context, reservationID, reason string) (do
 				corrID,
 				now,
 				events.InventoryReleased{
-					ReservationID: res.ID,
-					StoreID:       res.StoreID,
-					ProductID:     res.ProductID,
-					Quantity:      res.Qty,
-					Reason:        reason,
+					ReservationID:  res.ID,
+					StoreID:        res.StoreID,
+					ProductID:      res.ProductID,
+					Quantity:       res.Qty,
+					Reason:         reason,
+					AvailableStock: &avail,
+					Version:        snap.Version,
 				},
 			)
 		},

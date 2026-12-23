@@ -185,6 +185,8 @@ func SeedEventID(storeID, productID string) string {
 func BuildInventorySeededEnvelope(st StoreStock, pricePaise int64, correlationID string, occurredAt time.Time) (events.Envelope, error) {
 	eventID := SeedEventID(st.StoreID, st.ProductID)
 	aggID := fmt.Sprintf("%s:%s", st.StoreID, st.ProductID)
+	avail := st.AvailableQty
+	flash := true
 	return events.NewEnvelope(
 		eventID,
 		events.EventTypeInventorySeeded,
@@ -194,10 +196,13 @@ func BuildInventorySeededEnvelope(st StoreStock, pricePaise int64, correlationID
 		correlationID,
 		occurredAt,
 		events.InventorySeeded{
-			StoreID:    st.StoreID,
-			ProductID:  st.ProductID,
-			Stock:      st.AvailableQty,
-			PricePaise: pricePaise,
+			StoreID:        st.StoreID,
+			ProductID:      st.ProductID,
+			Stock:          st.AvailableQty,
+			PricePaise:     pricePaise,
+			IsFlashSale:    &flash,
+			AvailableStock: &avail,
+			Version:        1,
 		},
 	)
 }

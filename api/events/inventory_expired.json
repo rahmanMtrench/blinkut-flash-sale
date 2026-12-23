@@ -13,7 +13,9 @@
         "store_id": { "type": "string", "minLength": 1 },
         "product_id": { "type": "string", "minLength": 1 },
         "quantity": { "type": "integer", "minimum": 1 },
-        "expired_at": { "type": "string", "format": "date-time" }
+        "expired_at": { "type": "string", "format": "date-time" },
+        "available_stock": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     }
