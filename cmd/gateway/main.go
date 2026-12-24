@@ -9,6 +9,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -38,6 +40,9 @@ func main() {
 	inventoryURL := envOrDefault("INVENTORY_URL", "http://localhost:8081")
 	checkoutURL := envOrDefault("CHECKOUT_URL", "http://localhost:8082")
 	catalogURL := envOrDefault("CATALOG_URL", "http://localhost:8083")
+	notifierURL := envOrDefault("NOTIFIER_URL", "http://localhost:8084")
+	aiopsURL := envOrDefault("AIOPS_URL", "http://localhost:8085")
+	grafanaURL := envOrDefault("GRAFANA_URL", "http://localhost:3000")
 	redisAddr := envOrDefault("REDIS_ADDR", "localhost:6379")
 	evalEnabled := os.Getenv("ENABLE_EVAL_HOOKS") == "true"
 
@@ -148,6 +153,8 @@ func main() {
 	})
 
 	red := metrics.NewRED("gateway", prometheus.DefaultRegisterer)
+	aiopsProxy := newReverseProxy(aiopsURL, log)
+	grafanaProxy := newReverseProxy(grafanaURL, log)
 	router := httpadapter.NewRouterWithConfig(httpadapter.RouterConfig{
 		EvalSetup:      evalUC,
 		JWTManager:     jwtMgr,
@@ -156,6 +163,15 @@ func main() {
 		InventoryProxy: invProxy,
 		CheckoutProxy:  chkProxy,
 		CatalogProxy:   catProxy,
+		AIOpsProxy:     aiopsProxy,
+		GrafanaProxy:   grafanaProxy,
+		ServiceHealthURLs: map[string]string{
+			"inventory": inventoryURL,
+			"checkout":  checkoutURL,
+			"catalog":   catalogURL,
+			"notifier":  notifierURL,
+			"aiops":     aiopsURL,
+		},
 		Logger:         log,
 		RED:            red,
 	})
@@ -193,4 +209,20 @@ func envInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func newReverseProxy(target string, log *slog.Logger) http.Handler {
+	parsed, err := url.Parse(target)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil
+	}
+	rp := httputil.NewSingleHostReverseProxy(parsed)
+	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+		log.WarnContext(r.Context(), "reverse proxy upstream error",
+			slog.String("target", target),
+			slog.String("error", proxyErr.Error()),
+		)
+		httpx.WriteError(w, http.StatusServiceUnavailable, "upstream service unavailable")
+	}
+	return rp
 }
