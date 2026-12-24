@@ -6,6 +6,10 @@ info:
     High-concurrency distributed flash-sale backend across 500 dark stores.
     All responses echo `X-Correlation-ID`. Rate-limited responses (`429`) include `Retry-After`.
 servers:
+  - url: /
+    description: Current Host (Render / Local)
+  - url: https://blinkut-flash-sale-9opw.onrender.com
+    description: Live Render Deployment
   - url: http://localhost:8080
     description: Local Gateway
 
