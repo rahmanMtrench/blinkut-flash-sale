@@ -144,6 +144,131 @@ services:
       - grafana_data:/var/lib/grafana
     logging: *default-logging
 
+  inventory:
+    build: .
+    container_name: blinkut-inventory
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/inventory"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8081"
+      INVENTORY_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/inventory_db?sslmode=disable"
+      KAFKA_BROKERS: "redpanda:29092"
+    ports:
+      - "8081:8081"
+    logging: *default-logging
+
+  checkout:
+    build: .
+    container_name: blinkut-checkout
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/checkout"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+      inventory:
+        condition: service_started
+    environment:
+      PORT: "8082"
+      CHECKOUT_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/checkout_db?sslmode=disable"
+      KAFKA_BROKERS: "redpanda:29092"
+      INVENTORY_URL: "http://inventory:8081"
+    ports:
+      - "8082:8082"
+    logging: *default-logging
+
+  catalog:
+    build: .
+    container_name: blinkut-catalog
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/catalog"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8083"
+      CATALOG_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/catalog_db?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      KAFKA_BROKERS: "redpanda:29092"
+    ports:
+      - "8083:8083"
+    logging: *default-logging
+
+  notifier:
+    build: .
+    container_name: blinkut-notifier
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/notifier"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8084"
+      REDIS_ADDR: "redis:6379"
+      KAFKA_BROKERS: "redpanda:29092"
+    ports:
+      - "8084:8084"
+    logging: *default-logging
+
+  aiops:
+    build: .
+    container_name: blinkut-aiops
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/aiops"]
+    environment:
+      PORT: "8085"
+      PROMETHEUS_URL: "http://prometheus:9090"
+      LOKI_URL: "http://loki:3100"
+      GATEWAY_URL: "http://gateway:8080"
+      INVENTORY_URL: "http://inventory:8081"
+      CHECKOUT_URL: "http://checkout:8082"
+      CATALOG_URL: "http://catalog:8083"
+      NOTIFIER_URL: "http://notifier:8084"
+      AIOPS_URL: "http://aiops:8085"
+    ports:
+      - "8085:8085"
+    logging: *default-logging
+
+  gateway:
+    build: .
+    container_name: blinkut-gateway
+    profiles: ["services"]
+    entrypoint: ["/usr/local/bin/gateway"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      inventory:
+        condition: service_started
+      checkout:
+        condition: service_started
+      catalog:
+        condition: service_started
+    environment:
+      PORT: "8080"
+      ENABLE_EVAL_HOOKS: "${ENABLE_EVAL_HOOKS:-true}"
+      INVENTORY_URL: "http://inventory:8081"
+      CHECKOUT_URL: "http://checkout:8082"
+      CATALOG_URL: "http://catalog:8083"
+      NOTIFIER_URL: "http://notifier:8084"
+      AIOPS_URL: "http://aiops:8085"
+      GRAFANA_URL: "http://grafana:3000"
+      REDIS_ADDR: "redis:6379"
+    ports:
+      - "8080:8080"
+    logging: *default-logging
+
 volumes:
   pg_data:
   redpanda_data:
