@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/replay"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/redisx"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -26,7 +27,7 @@ func main() {
 	brokersCSV := flag.String("brokers", envOrDefault("KAFKA_BROKERS", "localhost:9092"), "Comma-separated Kafka/Redpanda brokers")
 	group := flag.String("group", envOrDefault("CATALOG_GROUP_ID", "catalog-projector"), "Consumer group for rebuild-catalog")
 	catalogDB := flag.String("catalog-db-url", envOrDefault("CATALOG_DB_URL", "postgres://blinkut:blinkut_secret@localhost:5432/catalog_db?sslmode=disable"), "PostgreSQL URL for catalog_db")
-	redisAddr := flag.String("redis-addr", envOrDefault("REDIS_ADDR", "localhost:6379"), "Redis address for cache invalidation")
+	redisAddr := flag.String("redis-addr", envOrDefault("REDIS_URL", envOrDefault("REDIS_ADDR", "localhost:6379")), "Redis address or URL for cache invalidation")
 	flag.Parse()
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout+10*time.Second)
@@ -42,7 +43,9 @@ func main() {
 
 		var redisCli *goredis.Client
 		if *redisAddr != "" {
-			redisCli = goredis.NewClient(&goredis.Options{Addr: *redisAddr, DialTimeout: 2 * time.Second})
+			redisOpts, err := redisx.ParseOptions(*redisAddr, 2*time.Second, 500*time.Millisecond, 500*time.Millisecond)
+			exitIfErr(err)
+			redisCli = goredis.NewClient(redisOpts)
 			defer redisCli.Close()
 		}
 

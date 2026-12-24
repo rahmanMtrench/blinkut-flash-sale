@@ -25,8 +25,8 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/metrics"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/redisx"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/shutdown"
-	goredis "github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -36,7 +36,6 @@ func main() {
 
 	port := envOrDefault("PORT", "8083")
 	dbURL := envOrDefault("CATALOG_DB_URL", "postgres://blinkut:blinkut_secret@localhost:5432/catalog_db?sslmode=disable")
-	redisAddr := envOrDefault("REDIS_ADDR", "localhost:6379")
 	brokers := splitCSV(envOrDefault("KAFKA_BROKERS", "localhost:9092"))
 	groupID := envOrDefault("KAFKA_GROUP_ID", "catalog-projector")
 
@@ -52,12 +51,11 @@ func main() {
 		return nil
 	})
 
-	redisClient := goredis.NewClient(&goredis.Options{
-		Addr:         redisAddr,
-		DialTimeout:  2 * time.Second,
-		ReadTimeout:  500 * time.Millisecond,
-		WriteTimeout: 500 * time.Millisecond,
-	})
+	redisClient, err := redisx.NewClientFromEnv(2*time.Second, 500*time.Millisecond, 500*time.Millisecond)
+	if err != nil {
+		log.Error("failed to initialize catalog redis client", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	coord.Register("redis-client", func(context.Context) error {
 		return redisClient.Close()
 	})

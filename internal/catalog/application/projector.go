@@ -192,3 +192,120 @@ func (p *Projector) HandleRecord(ctx context.Context, rec ports.IncomingRecord) 
 	)
 	return nil
 }
+
+// HandleBatch processes a slice of inventory.events records. When the underlying repository
+// supports BatchCatalogRepository, all valid events in the batch are committed in a single
+// PostgreSQL transaction and invalidated in a single Redis pipeline.
+func (p *Projector) HandleBatch(ctx context.Context, recs []ports.IncomingRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if len(recs) == 1 {
+		return p.HandleRecord(ctx, recs[0])
+	}
+
+	batchRepo, ok := p.repo.(ports.BatchCatalogRepository)
+	if !ok {
+		for _, rec := range recs {
+			if err := p.HandleRecord(ctx, rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	deltas := make([]domain.InventoryEventDelta, 0, len(recs))
+	for _, rec := range recs {
+		delta, err := domain.ParseInventoryEvent(rec.Value)
+		if err != nil {
+			p.cfg.Logger.WarnContext(ctx, "catalog projector skipped malformed event in batch",
+				slog.String("topic", rec.Topic),
+				slog.Int("partition", int(rec.Partition)),
+				slog.Int64("offset", rec.Offset),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		deltas = append(deltas, delta)
+	}
+	if len(deltas) == 0 {
+		return nil
+	}
+
+	dbTimeout := p.cfg.DBTimeout
+	if minBatch := 10 * time.Second; dbTimeout < minBatch {
+		dbTimeout = minBatch
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	results, err := batchRepo.ApplyInventoryEventsBatch(dbCtx, deltas)
+	cancel()
+	if err != nil {
+		p.cfg.Logger.ErrorContext(ctx, "catalog projector batch db transaction failed",
+			slog.Int("batch_size", len(deltas)),
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
+
+	var applied, dupes, stale int
+	products := make([]*domain.ProductView, 0, len(results))
+	for i, res := range results {
+		delta := deltas[i]
+		if res.Duplicate {
+			dupes++
+			continue
+		}
+		if res.Stale {
+			stale++
+			continue
+		}
+		applied++
+		if !delta.OccurredAt.IsZero() {
+			lag := time.Since(delta.OccurredAt).Seconds()
+			if lag < 0 {
+				lag = 0
+			}
+			p.syncLag.Observe(lag)
+		}
+		if res.Product != nil {
+			products = append(products, res.Product)
+			if p.cfg.Velocity != nil {
+				isSale := delta.EventType == domain.EventTypeInventoryReserved || delta.EventType == domain.EventTypeInventoryConfirmed
+				qty := delta.Quantity
+				if qty <= 0 && delta.Delta < 0 {
+					qty = -delta.Delta
+				}
+				p.cfg.Velocity.Record(VelocityEvent{
+					StoreID:        delta.StoreID,
+					ProductID:      delta.ProductID,
+					Quantity:       qty,
+					AvailableStock: res.Product.AvailableStock,
+					StockOnly:      !isSale,
+					OccurredAt:     delta.OccurredAt,
+				})
+			}
+		}
+	}
+
+	if p.cache != nil && len(products) > 0 {
+		cacheCtx, cancelCache := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if batchCache, ok := p.cache.(ports.BatchCatalogCache); ok {
+			if err := batchCache.InvalidateAndUpsertBatch(cacheCtx, products, p.cfg.CacheTTL); err != nil {
+				p.cfg.Logger.WarnContext(ctx, "catalog projector batch redis invalidation failed", slog.String("error", err.Error()))
+			}
+		} else {
+			for _, prod := range products {
+				_ = p.cache.InvalidateStoreAndUpsertProduct(cacheCtx, prod.StoreID, prod, p.cfg.CacheTTL)
+			}
+		}
+		cancelCache()
+	}
+
+	p.cfg.Logger.InfoContext(ctx, "catalog projection batch updated",
+		slog.Int("events", len(deltas)),
+		slog.Int("applied", applied),
+		slog.Int("duplicates", dupes),
+		slog.Int("stale", stale),
+	)
+	return nil
+}

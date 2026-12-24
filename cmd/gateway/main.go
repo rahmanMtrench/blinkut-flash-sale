@@ -25,8 +25,8 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/metrics"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/redisx"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/shutdown"
-	goredis "github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -37,13 +37,12 @@ func main() {
 	port := envOrDefault("PORT", "8080")
 	jwtSecret := envOrDefault("JWT_SECRET", "blinkut-dev-jwt-secret")
 	internalSecret := envOrDefault("INTERNAL_AUTH_SECRET", "blinkut-dev-internal-secret")
-	inventoryURL := envOrDefault("INVENTORY_URL", "http://localhost:8081")
-	checkoutURL := envOrDefault("CHECKOUT_URL", "http://localhost:8082")
-	catalogURL := envOrDefault("CATALOG_URL", "http://localhost:8083")
-	notifierURL := envOrDefault("NOTIFIER_URL", "http://localhost:8084")
-	aiopsURL := envOrDefault("AIOPS_URL", "http://localhost:8085")
-	grafanaURL := envOrDefault("GRAFANA_URL", "http://localhost:3000")
-	redisAddr := envOrDefault("REDIS_ADDR", "localhost:6379")
+	inventoryURL := normalizeServiceURL(envOrDefault("INVENTORY_URL", "http://localhost:8081"))
+	checkoutURL := normalizeServiceURL(envOrDefault("CHECKOUT_URL", "http://localhost:8082"))
+	catalogURL := normalizeServiceURL(envOrDefault("CATALOG_URL", "http://localhost:8083"))
+	notifierURL := normalizeServiceURL(envOrDefault("NOTIFIER_URL", "http://localhost:8084"))
+	aiopsURL := normalizeServiceURL(envOrDefault("AIOPS_URL", "http://localhost:8085"))
+	grafanaURL := normalizeServiceURL(envOrDefault("GRAFANA_URL", "http://localhost:3000"))
 	evalEnabled := os.Getenv("ENABLE_EVAL_HOOKS") == "true"
 
 	userRPS := envInt("USER_RATE_LIMIT_RPS", 10)
@@ -60,12 +59,11 @@ func main() {
 		}
 	}
 
-	redisCli := goredis.NewClient(&goredis.Options{
-		Addr:         redisAddr,
-		DialTimeout:  50 * time.Millisecond,
-		ReadTimeout:  50 * time.Millisecond,
-		WriteTimeout: 50 * time.Millisecond,
-	})
+	redisCli, err := redisx.NewClientFromEnv(50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	if err != nil {
+		log.Error("failed to initialize redis client", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	coord.Register("redis-client", func(context.Context) error {
 		return redisCli.Close()
 	})
@@ -106,10 +104,15 @@ func main() {
 	jwtMgr := auth.NewJWTManager([]byte(jwtSecret))
 	internalAuth := auth.NewInternalAuth([]byte(internalSecret), 5*time.Minute)
 
+	invTimeout := envDuration("INVENTORY_TIMEOUT", 5*time.Second)
+	chkTimeout := envDuration("CHECKOUT_TIMEOUT", 8*time.Second)
+	catTimeout := envDuration("CATALOG_TIMEOUT", 3*time.Second)
+	evalSyncTimeout := envDuration("EVAL_SYNC_TIMEOUT", 6*time.Second)
+
 	invProxy, err := proxy.NewResilientClient(proxy.ClientConfig{
 		ServiceName:   "inventory",
 		BaseURL:       inventoryURL,
-		Timeout:       2 * time.Second,
+		Timeout:       invTimeout,
 		MaxConcurrent: 128,
 		InternalAuth:  internalAuth,
 		Registerer:    prometheus.DefaultRegisterer,
@@ -121,7 +124,7 @@ func main() {
 	chkProxy, err := proxy.NewResilientClient(proxy.ClientConfig{
 		ServiceName:   "checkout",
 		BaseURL:       checkoutURL,
-		Timeout:       5 * time.Second,
+		Timeout:       chkTimeout,
 		MaxConcurrent: 128,
 		InternalAuth:  internalAuth,
 		Registerer:    prometheus.DefaultRegisterer,
@@ -133,7 +136,7 @@ func main() {
 	catProxy, err := proxy.NewResilientClient(proxy.ClientConfig{
 		ServiceName:   "catalog",
 		BaseURL:       catalogURL,
-		Timeout:       1 * time.Second,
+		Timeout:       catTimeout,
 		MaxConcurrent: 256,
 		Registerer:    prometheus.DefaultRegisterer,
 	})
@@ -142,14 +145,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	invClient := clients.NewInventoryClient(inventoryURL, internalAuth, 2*time.Second)
-	chkClient := clients.NewCheckoutClient(checkoutURL, internalAuth, 2*time.Second)
-	catClient := clients.NewCatalogClient(catalogURL, 500*time.Millisecond)
+	invClient := clients.NewInventoryClient(inventoryURL, internalAuth, invTimeout)
+	chkClient := clients.NewCheckoutClient(checkoutURL, internalAuth, chkTimeout)
+	catClient := clients.NewCatalogClient(catalogURL, catTimeout)
 
 	evalUC := application.NewEvalSetupUseCase(invClient, catClient, jwtMgr, application.EvalSetupConfig{
 		Enabled:      evalEnabled,
 		PollInterval: 50 * time.Millisecond,
-		SyncTimeout:  1 * time.Second,
+		SyncTimeout:  evalSyncTimeout,
 		TokenTTL:     tokenTTL,
 	}).WithCheckoutStats(chkClient)
 
@@ -203,10 +206,29 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func normalizeServiceURL(raw string) string {
+	if raw == "" || raw == "disabled" {
+		return ""
+	}
+	if len(raw) >= 7 && (raw[:7] == "http://" || (len(raw) >= 8 && raw[:8] == "https://")) {
+		return raw
+	}
+	return "http://" + raw
+}
+
 func envInt(key string, fallback int) int {
 	if raw := os.Getenv(key); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			return n
+		}
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if raw := os.Getenv(key); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
 		}
 	}
 	return fallback
@@ -218,6 +240,7 @@ func newReverseProxy(target string, log *slog.Logger) http.Handler {
 		return nil
 	}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
+	rp.FlushInterval = -1
 	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, proxyErr error) {
 		log.WarnContext(r.Context(), "reverse proxy upstream error",
 			slog.String("target", target),

@@ -37,8 +37,12 @@ echo "Target: ${BASE_URL}"
 assert_status GET "${BASE_URL}/" "200"
 assert_status GET "${BASE_URL}/docs" "200"
 assert_status GET "${BASE_URL}/openapi.yaml" "200"
-assert_status GET "${BASE_URL}/grafana/api/health" "200"
-pass "1. /, /docs, /openapi.yaml, /grafana/api/health all returned 200 OK"
+if [[ "${SKIP_GRAFANA_CHECK:-false}" != "true" ]]; then
+  assert_status GET "${BASE_URL}/grafana/api/health" "200"
+  pass "1. /, /docs, /openapi.yaml, /grafana/api/health all returned 200 OK"
+else
+  pass "1. /, /docs, /openapi.yaml all returned 200 OK (Grafana check skipped)"
+fi
 
 # 2. Seed stock=10, users=50 via POST /api/eval/setup
 SETUP_FILE="${TMP_DIR}/setup.json"
@@ -62,7 +66,7 @@ pass "3. GET /api/stores/${STORE_ID}/products returned available_qty == 10"
 node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));for(const u of d.users) console.log(u.id+'|'+u.token);" "$SETUP_FILE" > "${TMP_DIR}/users.txt"
 
 i=0
-while IFS='|' read -r UID TOKEN; do
+while IFS='|' read -r USER_ID TOKEN; do
   i=$((i + 1))
   (
     hdr="${TMP_DIR}/res_${i}.hdr"

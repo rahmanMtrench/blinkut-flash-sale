@@ -22,10 +22,11 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/metrics"
+	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/redisx"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/shutdown"
-	goredis "github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -35,16 +36,14 @@ func main() {
 	defer coord.Stop()
 
 	port := envOrDefault("PORT", "8084")
-	redisAddr := envOrDefault("REDIS_ADDR", "localhost:6379")
 	brokers := splitCSV(envOrDefault("KAFKA_BROKERS", "localhost:9092"))
 	groupID := envOrDefault("KAFKA_GROUP_ID", "notifier-worker")
 
-	redisClient := goredis.NewClient(&goredis.Options{
-		Addr:         redisAddr,
-		DialTimeout:  2 * time.Second,
-		ReadTimeout:  500 * time.Millisecond,
-		WriteTimeout: 500 * time.Millisecond,
-	})
+	redisClient, err := redisx.NewClientFromEnv(2*time.Second, 500*time.Millisecond, 500*time.Millisecond)
+	if err != nil {
+		log.Error("failed to initialize notifier redis client", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	coord.Register("redis-client", func(context.Context) error {
 		return redisClient.Close()
 	})
@@ -55,10 +54,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	prodClient, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
-		kgo.RequiredAcks(kgo.AllISRAcks()),
-	)
+	prodClient, err := kafkax.NewClient(brokers, kgo.RequiredAcks(kgo.AllISRAcks()))
 	if err != nil {
 		log.Error("failed to initialize dlq kafka producer", slog.String("error", err.Error()))
 		os.Exit(1)

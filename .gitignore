@@ -11,6 +11,14 @@ coverage.txt
 
 # Environment and IDE files
 .env
-.env.local
+.env.*
+!.env.aiven.example
+!.env.prod.example
 .DS_Store
 Thumbs.db
+docs/study-notes/
+certs/
+*.pem
+*.key
+*.crt
+*.p12

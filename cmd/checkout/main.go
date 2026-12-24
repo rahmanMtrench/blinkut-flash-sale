@@ -26,6 +26,7 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/cleanup"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/metrics"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/outbox"
@@ -70,10 +71,7 @@ func main() {
 		return nil
 	})
 
-	kgoClient, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
-		kgo.RequiredAcks(kgo.AllISRAcks()),
-	)
+	kgoClient, err := kafkax.NewClient(brokers, kgo.RequiredAcks(kgo.AllISRAcks()))
 	if err != nil {
 		log.Error("failed to create franz-go kafka client", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -97,7 +95,8 @@ func main() {
 
 	jwtMgr := auth.NewJWTManager([]byte(jwtSecret))
 	internalAuth := auth.NewInternalAuth([]byte(internalSecret), 5*time.Minute)
-	invClient := clients.NewInventoryClient(inventoryURL, internalAuth, 2*time.Second)
+	invTimeout := envDuration("INVENTORY_TIMEOUT", 5*time.Second)
+	invClient := clients.NewInventoryClient(inventoryURL, internalAuth, invTimeout)
 
 	defaultWebhookURL := "http://localhost:" + port + "/api/payments/webhook"
 	payCfg := payment.MockConfigFromEnv(defaultWebhookURL, log)
@@ -107,7 +106,7 @@ func main() {
 	clock := utcClock{}
 
 	saga, err := application.NewSagaService(repo, invClient, payProvider, ids, clock, application.SagaConfig{
-		InventoryTimeout: 2 * time.Second,
+		InventoryTimeout: invTimeout,
 		PaymentTimeout:   5 * time.Second,
 		Logger:           log,
 	})
@@ -117,7 +116,7 @@ func main() {
 	}
 
 	webhookProc, err := application.NewWebhookProcessor(repo, invClient, payProvider, ids, clock, application.WebhookConfig{
-		InventoryTimeout: 2 * time.Second,
+		InventoryTimeout: invTimeout,
 		CompWorkers:      8,
 		CompQueueSize:    512,
 		Registerer:       prometheus.DefaultRegisterer,
@@ -132,7 +131,7 @@ func main() {
 		PollInterval:     10 * time.Second,
 		PaymentTTL:       paymentTTL,
 		BatchSize:        100,
-		InventoryTimeout: 2 * time.Second,
+		InventoryTimeout: invTimeout,
 		Registerer:       prometheus.DefaultRegisterer,
 		Logger:           log,
 	})

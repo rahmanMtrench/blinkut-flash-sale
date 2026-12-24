@@ -16,7 +16,7 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/aiops/domain"
 )
 
-const defaultLLMTimeout = 5 * time.Second
+const defaultLLMTimeout = 10 * time.Second
 
 // Config configures optional external LLM credentials and model names.
 type Config struct {
@@ -39,7 +39,7 @@ func NewSynthesizer(cfg Config) *Synthesizer {
 		cfg.Timeout = defaultLLMTimeout
 	}
 	if cfg.GeminiModel == "" {
-		cfg.GeminiModel = "gemini-2.0-flash"
+		cfg.GeminiModel = "gemini-3.5-flash-lite"
 	}
 	if cfg.OpenAIModel == "" {
 		cfg.OpenAIModel = "gpt-4o-mini"

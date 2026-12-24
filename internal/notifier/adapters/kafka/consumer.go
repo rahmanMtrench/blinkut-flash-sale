@@ -11,6 +11,7 @@ import (
 
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/notifier/application"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/notifier/ports"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -135,8 +136,8 @@ func NewGroupClient(brokers []string, groupID, topic string) (*kgo.Client, error
 	if len(brokers) == 0 {
 		return nil, errors.New("kafka: brokers must not be empty")
 	}
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+	client, err := kafkax.NewClient(
+		brokers,
 		kgo.ConsumerGroup(groupID),
 		kgo.ConsumeTopics(topic),
 		kgo.DisableAutoCommit(),

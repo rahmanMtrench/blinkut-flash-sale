@@ -11,6 +11,7 @@ import (
 
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/catalog/application"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/catalog/ports"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -63,29 +64,38 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 		}
 
-		var committed []*kgo.Record
+		rawRecs := fetches.Records()
+		if len(rawRecs) == 0 {
+			continue
+		}
+
+		const maxBatchSize = 200
 		var batchFailed bool
-		fetches.EachRecord(func(rec *kgo.Record) {
-			if batchFailed || ctx.Err() != nil {
-				return
+		for start := 0; start < len(rawRecs); start += maxBatchSize {
+			if ctx.Err() != nil {
+				return nil
 			}
-			in := toIncomingRecord(rec)
-			if err := c.projector.HandleRecord(ctx, in); err != nil {
+			end := start + maxBatchSize
+			if end > len(rawRecs) {
+				end = len(rawRecs)
+			}
+			chunk := rawRecs[start:end]
+			inRecs := make([]ports.IncomingRecord, len(chunk))
+			for i, rec := range chunk {
+				inRecs[i] = toIncomingRecord(rec)
+			}
+
+			if err := c.projector.HandleBatch(ctx, inRecs); err != nil {
 				batchFailed = true
-				c.log.ErrorContext(ctx, "catalog projection failed; halting offset commit for retry",
-					slog.String("topic", rec.Topic),
-					slog.Int("partition", int(rec.Partition)),
-					slog.Int64("offset", rec.Offset),
+				c.log.ErrorContext(ctx, "catalog batch projection failed; halting offset commit for retry",
+					slog.Int("batch_size", len(chunk)),
 					slog.String("error", err.Error()),
 				)
-				return
+				break
 			}
-			committed = append(committed, rec)
-		})
 
-		if len(committed) > 0 {
 			commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			if err := c.client.CommitRecords(commitCtx, committed...); err != nil {
+			if err := c.client.CommitRecords(commitCtx, chunk...); err != nil {
 				c.log.WarnContext(ctx, "catalog kafka commit records failed", slog.String("error", err.Error()))
 			}
 			cancel()
@@ -125,8 +135,8 @@ func NewGroupClient(brokers []string, groupID, topic string) (*kgo.Client, error
 	if len(brokers) == 0 {
 		return nil, errors.New("kafka: brokers must not be empty")
 	}
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+	client, err := kafkax.NewClient(
+		brokers,
 		kgo.ConsumerGroup(groupID),
 		kgo.ConsumeTopics(topic),
 		kgo.DisableAutoCommit(),

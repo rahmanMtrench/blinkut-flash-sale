@@ -24,6 +24,7 @@ import (
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/cleanup"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/logger"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/metrics"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/outbox"
@@ -67,10 +68,7 @@ func main() {
 		return nil
 	})
 
-	kgoClient, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
-		kgo.RequiredAcks(kgo.AllISRAcks()),
-	)
+	kgoClient, err := kafkax.NewClient(brokers, kgo.RequiredAcks(kgo.AllISRAcks()))
 	if err != nil {
 		log.Error("failed to create franz-go kafka client", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -121,11 +119,14 @@ func main() {
 		os.Exit(1)
 	}
 	relay, err := outbox.NewRelay(outboxStore, broker, outbox.Config{
-		Service:      "inventory",
-		Topic:        events.TopicInventoryEvents,
-		PollInterval: 50 * time.Millisecond,
-		Registerer:   prometheus.DefaultRegisterer,
-		Logger:       log,
+		Service:        "inventory",
+		Topic:          events.TopicInventoryEvents,
+		PollInterval:   50 * time.Millisecond,
+		BatchSize:      400,
+		NumWorkers:     32,
+		PublishTimeout: 10 * time.Second,
+		Registerer:     prometheus.DefaultRegisterer,
+		Logger:         log,
 	})
 	if err != nil {
 		log.Error("failed to initialize outbox relay", slog.String("error", err.Error()))

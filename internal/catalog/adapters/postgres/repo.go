@@ -196,6 +196,112 @@ func (r *Repository) ApplyInventoryEvent(ctx context.Context, evt domain.Invento
 	return domain.ApplyResult{Applied: true, Product: &out}, nil
 }
 
+// ApplyInventoryEventsBatch atomically applies a batch of inventory events inside a single
+// PostgreSQL transaction using pgx.Batch pipelining to minimize network round-trips.
+func (r *Repository) ApplyInventoryEventsBatch(ctx context.Context, evts []domain.InventoryEventDelta) ([]domain.ApplyResult, error) {
+	results := make([]domain.ApplyResult, len(evts))
+	if len(evts) == 0 {
+		return results, nil
+	}
+
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: catalog batch begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.Background())
+	}()
+
+	dedupBatch := &pgx.Batch{}
+	for _, evt := range evts {
+		dedupBatch.Queue(queryInsertProcessedEvent, evt.EventID)
+	}
+	dedupRes := tx.SendBatch(ctx, dedupBatch)
+	var activeIdx []int
+	for i := range evts {
+		tag, execErr := dedupRes.Exec()
+		if execErr != nil {
+			_ = dedupRes.Close()
+			return nil, fmt.Errorf("postgres: batch insert processed_event[%d]: %w", i, execErr)
+		}
+		if tag.RowsAffected() == 0 {
+			results[i] = domain.ApplyResult{Duplicate: true}
+		} else {
+			activeIdx = append(activeIdx, i)
+		}
+	}
+	if err := dedupRes.Close(); err != nil {
+		return nil, fmt.Errorf("postgres: close dedup batch: %w", err)
+	}
+
+	if len(activeIdx) > 0 {
+		upsertBatch := &pgx.Batch{}
+		for _, idx := range activeIdx {
+			evt := evts[idx]
+			name := evt.Name
+			if name == "" {
+				name = "Flash Product"
+			}
+			price := evt.PriceCents
+			if price <= 0 {
+				price = 99900
+			}
+			flash := true
+			if evt.HasIsFlashSale {
+				flash = evt.IsFlashSale
+			}
+
+			if evt.Version > 0 && evt.AuthoritativeStock != nil {
+				upsertBatch.Queue(queryUpsertAuthoritativeView,
+					evt.StoreID, evt.ProductID, name, price, *evt.AuthoritativeStock, flash, evt.Version,
+					evt.Name, evt.HasPrice, evt.HasIsFlashSale,
+				)
+			} else if evt.AuthoritativeStock != nil {
+				upsertBatch.Queue(queryUpsertAuthoritativeView,
+					evt.StoreID, evt.ProductID, name, price, *evt.AuthoritativeStock, flash, max(evt.Version, 1),
+					evt.Name, evt.HasPrice, evt.HasIsFlashSale,
+				)
+			} else {
+				upsertBatch.Queue(queryUpsertLegacyDeltaView,
+					evt.StoreID, evt.ProductID, name, price, evt.Delta, flash, evt.Delta,
+				)
+			}
+		}
+
+		upsertRes := tx.SendBatch(ctx, upsertBatch)
+		for _, idx := range activeIdx {
+			var out domain.ProductView
+			qErr := upsertRes.QueryRow().Scan(
+				&out.StoreID,
+				&out.ProductID,
+				&out.Name,
+				&out.PriceCents,
+				&out.AvailableStock,
+				&out.IsFlashSale,
+				&out.LastEventVersion,
+				&out.UpdatedAt,
+			)
+			if qErr != nil {
+				if errors.Is(qErr, pgx.ErrNoRows) {
+					results[idx] = domain.ApplyResult{Stale: true}
+					continue
+				}
+				_ = upsertRes.Close()
+				return nil, fmt.Errorf("postgres: batch upsert catalog view[%d]: %w", idx, qErr)
+			}
+			results[idx] = domain.ApplyResult{Applied: true, Product: &out}
+		}
+		if err := upsertRes.Close(); err != nil {
+			return nil, fmt.Errorf("postgres: close upsert batch: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("postgres: catalog batch commit: %w", err)
+	}
+	return results, nil
+}
+
 // ListStoreProducts queries all projected products for storeID ordered by product_id.
 func (r *Repository) ListStoreProducts(ctx context.Context, storeID string) ([]domain.ProductView, error) {
 	rows, err := r.pool.Query(ctx, queryListStoreProducts, storeID)

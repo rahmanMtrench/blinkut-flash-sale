@@ -290,3 +290,55 @@ func TestProjector_DuplicateAndOutOfOrderEventsYieldExactFinalStock(t *testing.T
 		t.Fatal("expected error when DB transaction fails so offset is not committed")
 	}
 }
+
+type batchMemCatalogRepo struct {
+	*memCatalogRepo
+	batchCalls int
+}
+
+func (b *batchMemCatalogRepo) ApplyInventoryEventsBatch(ctx context.Context, evts []domain.InventoryEventDelta) ([]domain.ApplyResult, error) {
+	b.batchCalls++
+	out := make([]domain.ApplyResult, len(evts))
+	for i, evt := range evts {
+		res, err := b.ApplyInventoryEvent(ctx, evt)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = res
+	}
+	return out, nil
+}
+
+func TestProjector_HandleBatchUsesBatchRepository(t *testing.T) {
+	t.Cleanup(func() { goleak.VerifyNone(t) })
+
+	repo := &batchMemCatalogRepo{memCatalogRepo: newMemCatalogRepo()}
+	cache := newMemCatalogCache()
+	proj, err := application.NewProjector(repo, cache, application.ProjectorConfig{
+		Logger: logger.New("catalog", slog.LevelWarn, &bytes.Buffer{}),
+	})
+	if err != nil {
+		t.Fatalf("NewProjector: %v", err)
+	}
+
+	now := time.Now().UTC()
+	avail25 := 25
+	recs := []ports.IncomingRecord{
+		makeRecord(t, "00000000-0000-4000-8000-000000000101", events.EventTypeInventorySeeded,
+			"store-batch", "prod-1", "corr-b1", now,
+			events.InventorySeeded{StoreID: "store-batch", ProductID: "prod-1", Stock: 25, AvailableStock: &avail25, Version: 1}),
+		makeRecord(t, "00000000-0000-4000-8000-000000000102", events.EventTypeInventorySeeded,
+			"store-batch", "prod-2", "corr-b2", now,
+			events.InventorySeeded{StoreID: "store-batch", ProductID: "prod-2", Stock: 25, AvailableStock: &avail25, Version: 1}),
+	}
+
+	if err := proj.HandleBatch(context.Background(), recs); err != nil {
+		t.Fatalf("HandleBatch: %v", err)
+	}
+	if repo.batchCalls != 1 {
+		t.Fatalf("expected 1 ApplyInventoryEventsBatch call, got %d", repo.batchCalls)
+	}
+	if len(repo.views) != 2 {
+		t.Fatalf("expected 2 projected products, got %d", len(repo.views))
+	}
+}

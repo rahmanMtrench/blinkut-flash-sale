@@ -38,6 +38,12 @@ type CatalogRepository interface {
 	ListStoreProducts(ctx context.Context, storeID string) ([]domain.ProductView, error)
 }
 
+// BatchCatalogRepository is an optional extension of CatalogRepository that applies
+// a batch of inventory events inside a single PostgreSQL transaction.
+type BatchCatalogRepository interface {
+	ApplyInventoryEventsBatch(ctx context.Context, evts []domain.InventoryEventDelta) ([]domain.ApplyResult, error)
+}
+
 // CatalogCache abstracts Redis read caching and active invalidation for Catalog projections.
 type CatalogCache interface {
 	// GetStoreProducts fetches cached store products from catalog:store:<store_id>.
@@ -50,4 +56,10 @@ type CatalogCache interface {
 	// InvalidateStoreAndUpsertProduct deletes catalog:store:<store_id> and updates
 	// catalog:store:<store_id>:product:<product_id> (when product != nil) with ttl.
 	InvalidateStoreAndUpsertProduct(ctx context.Context, storeID string, product *domain.ProductView, ttl time.Duration) error
+}
+
+// BatchCatalogCache is an optional extension of CatalogCache that invalidates store keys
+// and upserts product cache entries in a single Redis pipeline.
+type BatchCatalogCache interface {
+	InvalidateAndUpsertBatch(ctx context.Context, products []*domain.ProductView, ttl time.Duration) error
 }

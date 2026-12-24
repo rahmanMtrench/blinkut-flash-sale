@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
+	kafkax "github.com/rahmanMtrench/blinkut-flash-sale/pkg/kafka"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -71,7 +72,7 @@ type FranzAdmin struct {
 
 // NewFranzAdmin constructs a FranzAdmin from brokers.
 func NewFranzAdmin(brokers []string) (*FranzAdmin, func(), error) {
-	cli, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
+	cli, err := kafkax.NewClient(brokers)
 	if err != nil {
 		return nil, nil, fmt.Errorf("kafka admin client: %w", err)
 	}
@@ -137,7 +138,7 @@ func NewFranzDLQSource(brokers []string, topic string) *FranzDLQSource {
 
 // ReadDLQ reads all records currently present in blinkut.dlq from earliest to end offsets.
 func (s *FranzDLQSource) ReadDLQ(ctx context.Context) ([]DLQRecord, error) {
-	admCli, err := kgo.NewClient(kgo.SeedBrokers(s.brokers...))
+	admCli, err := kafkax.NewClient(s.brokers)
 	if err != nil {
 		return nil, fmt.Errorf("dlq admin client: %w", err)
 	}
@@ -168,8 +169,8 @@ func (s *FranzDLQSource) ReadDLQ(ctx context.Context) ([]DLQRecord, error) {
 		return nil, nil
 	}
 
-	consCli, err := kgo.NewClient(
-		kgo.SeedBrokers(s.brokers...),
+	consCli, err := kafkax.NewClient(
+		s.brokers,
 		kgo.ConsumePartitions(consumeOffsets),
 	)
 	if err != nil {
@@ -217,8 +218,8 @@ type FranzProducer struct {
 
 // NewFranzProducer constructs a FranzProducer from brokers.
 func NewFranzProducer(brokers []string) (*FranzProducer, func(), error) {
-	cli, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+	cli, err := kafkax.NewClient(
+		brokers,
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 	)
 	if err != nil {

@@ -84,3 +84,31 @@ func (c *Cache) InvalidateStoreAndUpsertProduct(ctx context.Context, storeID str
 	}
 	return nil
 }
+
+// InvalidateAndUpsertBatch deduplicates store keys and updates all product cache entries
+// in a single Redis pipeline.
+func (c *Cache) InvalidateAndUpsertBatch(ctx context.Context, products []*domain.ProductView, ttl time.Duration) error {
+	if len(products) == 0 {
+		return nil
+	}
+	pipe := c.client.Pipeline()
+	seenStores := make(map[string]struct{}, len(products))
+	for _, p := range products {
+		if p == nil {
+			continue
+		}
+		if _, ok := seenStores[p.StoreID]; !ok {
+			seenStores[p.StoreID] = struct{}{}
+			pipe.Del(ctx, StoreKey(p.StoreID))
+		}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return fmt.Errorf("redis: marshal product cache: %w", err)
+		}
+		pipe.Set(ctx, ProductKey(p.StoreID, p.ProductID), raw, ttl)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("redis: batch invalidate/update pipeline: %w", err)
+	}
+	return nil
+}

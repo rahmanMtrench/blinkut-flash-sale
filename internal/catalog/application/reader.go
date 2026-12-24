@@ -61,7 +61,7 @@ func (r *Reader) ListByStore(ctx context.Context, storeID string) ([]domain.Prod
 	}
 
 	if r.cache != nil {
-		cacheCtx, cancelCache := context.WithTimeout(ctx, 250*time.Millisecond)
+		cacheCtx, cancelCache := context.WithTimeout(ctx, 500*time.Millisecond)
 		products, hit, cacheErr := r.cache.GetStoreProducts(cacheCtx, validStoreID)
 		cancelCache()
 		if cacheErr == nil && hit {
@@ -92,7 +92,7 @@ func (r *Reader) ListByStore(ctx context.Context, storeID string) ([]domain.Prod
 		}
 
 		if r.cache != nil {
-			setCtx, cancelSet := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+			setCtx, cancelSet := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
 			if setErr := r.cache.SetStoreProducts(setCtx, validStoreID, products, r.cfg.CacheTTL); setErr != nil {
 				r.cfg.Logger.WarnContext(dbCtx, "catalog redis cache populate failed",
 					slog.String("store_id", validStoreID),

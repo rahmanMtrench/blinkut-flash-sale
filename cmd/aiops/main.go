@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -68,7 +70,7 @@ func main() {
 		GeminiModel:  os.Getenv("GEMINI_MODEL"),
 		OpenAIAPIKey: os.Getenv("OPENAI_API_KEY"),
 		OpenAIModel:  os.Getenv("OPENAI_MODEL"),
-		Timeout:      5 * time.Second,
+		Timeout:      envDuration("AIOPS_LLM_TIMEOUT", 10*time.Second),
 	})
 
 	port := envOrDefault("PORT", "8085")
@@ -126,6 +128,18 @@ func main() {
 func envOrDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
 	}
 	return fallback
 }

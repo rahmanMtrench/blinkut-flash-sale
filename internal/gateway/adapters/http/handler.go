@@ -253,6 +253,7 @@ func NewRouterWithConfig(cfg RouterConfig) http.Handler {
 	mux.HandleFunc("GET /docs", h.handleDocs)
 	mux.HandleFunc("GET /api/ops/health", h.handleOpsHealth)
 	mux.HandleFunc("POST /api/ops/ask", h.handleOpsAsk)
+	mux.HandleFunc("/mcp/", h.handleOpsAsk)
 	mux.HandleFunc("GET /grafana", h.handleGrafanaRedirect)
 	mux.HandleFunc("GET /grafana/", h.handleGrafana)
 	mux.HandleFunc("POST /api/eval/setup", h.handleEvalSetup)

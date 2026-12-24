@@ -1,0 +1,68 @@
+services:
+  - type: web
+    name: blinkut-flash-sale
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /usr/local/bin/allinone
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: BLINKUT_BIN_DIR
+        value: /usr/local/bin
+      - key: RUN_MIGRATIONS_ON_BOOT
+        value: "true"
+      - key: RUN_SEED_ON_BOOT
+        value: "true"
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: GRAFANA_URL
+        value: disabled
+      - key: KAFKA_TOPIC_PARTITIONS
+        value: "2"
+      - key: KAFKA_TOPIC_REPLICATION
+        value: "1"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: INTERNAL_AUTH_SECRET
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: MOCK_PAYMENT_MIN_DELAY_MS
+        value: "1200"
+      - key: MOCK_PAYMENT_MAX_DELAY_MS
+        value: "1800"
+      # Aiven PostgreSQL (add ?sslmode=require&pool_max_conns=4 on each URL)
+      - key: INVENTORY_DB_URL
+        sync: false
+      - key: CHECKOUT_DB_URL
+        sync: false
+      - key: CATALOG_DB_URL
+        sync: false
+      # Aiven Valkey (rediss://default:<password>@<host>:<port>)
+      - key: REDIS_URL
+        sync: false
+      # Aiven Apache Kafka (host:port, TLS + SASL or mTLS PEMs)
+      - key: KAFKA_BROKERS
+        sync: false
+      - key: KAFKA_TLS
+        value: "true"
+      - key: KAFKA_SASL_MECHANISM
+        value: SCRAM-SHA-256
+      - key: KAFKA_USERNAME
+        sync: false
+      - key: KAFKA_PASSWORD
+        sync: false
+      - key: KAFKA_CA_CERT
+        sync: false
+      # Optional: only needed if using Aiven mTLS instead of SASL
+      - key: KAFKA_CLIENT_CERT
+        sync: false
+      - key: KAFKA_CLIENT_KEY
+        sync: false
+      # Optional: AI Ops LLM enrichment
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: OPENAI_API_KEY
+        sync: false

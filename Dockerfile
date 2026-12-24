@@ -5,12 +5,16 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /out/gateway ./cmd/gateway && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/inventory ./cmd/inventory && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/checkout ./cmd/checkout && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/catalog ./cmd/catalog && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/notifier ./cmd/notifier && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/aiops ./cmd/aiops
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/inventory ./cmd/inventory && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/checkout ./cmd/checkout && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/catalog ./cmd/catalog && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/notifier ./cmd/notifier && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/aiops ./cmd/aiops && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/replay ./cmd/replay && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/allinone ./cmd/allinone
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates wget
