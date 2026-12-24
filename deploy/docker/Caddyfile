@@ -1,0 +1,21 @@
+{$DOMAIN:localhost} {
+	encode gzip zstd
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle /mcp/* {
+		reverse_proxy aiops:8085 {
+			flush_interval -1
+		}
+	}
+
+	handle /api/ops/* {
+		reverse_proxy aiops:8085
+	}
+
+	handle {
+		reverse_proxy gateway:8080
+	}
+}

@@ -1,0 +1,378 @@
+x-default-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: blinkut-postgres
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-blinkut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blinkut_secret}
+      POSTGRES_DB: postgres
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blinkut}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+
+  migrate:
+    image: postgres:16-alpine
+    container_name: blinkut-migrate
+    restart: "no"
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-blinkut_secret}
+      PGUSER: ${POSTGRES_USER:-blinkut}
+    volumes:
+      - ../../migrations:/migrations:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        psql -h postgres -U "$$PGUSER" -d inventory_db -v ON_ERROR_STOP=1 -f /migrations/inventory/001_init.sql
+        psql -h postgres -U "$$PGUSER" -d checkout_db -v ON_ERROR_STOP=1 -f /migrations/checkout/001_init.sql
+        psql -h postgres -U "$$PGUSER" -d catalog_db -v ON_ERROR_STOP=1 -f /migrations/catalog/001_init.sql
+        echo "Migrations applied cleanly"
+    logging: *default-logging
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.11
+    container_name: blinkut-redpanda
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1.0
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:29092,external://0.0.0.0:9092
+      - --advertise-kafka-addr internal://redpanda:29092,external://localhost:9092
+      - --pandaproxy-addr internal://0.0.0.0:28082,external://0.0.0.0:8082
+      - --advertise-pandaproxy-addr internal://redpanda:28082,external://localhost:8082
+      - --schema-registry-addr internal://0.0.0.0:28081,external://0.0.0.0:8081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --smp 1
+      - --memory 768M
+      - --mode dev-container
+      - --default-log-level=warn
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    logging: *default-logging
+
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.11
+    container_name: blinkut-redpanda-init
+    restart: "no"
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        rpk topic create inventory.events checkout.events notification.events blinkut.dlq \
+          --brokers redpanda:29092 \
+          --partitions 12 \
+          --replicas 1 || true
+        rpk topic list --brokers redpanda:29092
+    logging: *default-logging
+
+  seed:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-seed
+    restart: "no"
+    mem_limit: 128m
+    cpus: 0.25
+    entrypoint: ["/usr/local/bin/seed"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redpanda-init:
+        condition: service_completed_successfully
+    environment:
+      INVENTORY_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/inventory_db?sslmode=disable"
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: blinkut-redis
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: blinkut-prometheus
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - ./prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=14d"
+    logging: *default-logging
+
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: blinkut-loki
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki_data:/loki
+    logging: *default-logging
+
+  promtail:
+    image: grafana/promtail:3.2.1
+    container_name: blinkut-promtail
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      - loki
+    volumes:
+      - ./promtail-config.yaml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: blinkut-grafana
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    depends_on:
+      - prometheus
+      - loki
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s/grafana/"
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    logging: *default-logging
+
+  inventory:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-inventory
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.75
+    entrypoint: ["/usr/local/bin/inventory"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8081"
+      INVENTORY_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/inventory_db?sslmode=disable"
+      KAFKA_BROKERS: "redpanda:29092"
+      JWT_SECRET: "${JWT_SECRET:-blinkut-prod-jwt-secret-change-me}"
+      INTERNAL_AUTH_SECRET: "${INTERNAL_AUTH_SECRET:-blinkut-prod-internal-secret-change-me}"
+    logging: *default-logging
+
+  checkout:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-checkout
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.75
+    entrypoint: ["/usr/local/bin/checkout"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      inventory:
+        condition: service_started
+    environment:
+      PORT: "8082"
+      CHECKOUT_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/checkout_db?sslmode=disable"
+      KAFKA_BROKERS: "redpanda:29092"
+      INVENTORY_URL: "http://inventory:8081"
+      JWT_SECRET: "${JWT_SECRET:-blinkut-prod-jwt-secret-change-me}"
+      INTERNAL_AUTH_SECRET: "${INTERNAL_AUTH_SECRET:-blinkut-prod-internal-secret-change-me}"
+      PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}"
+    logging: *default-logging
+
+  catalog:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-catalog
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.75
+    entrypoint: ["/usr/local/bin/catalog"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8083"
+      CATALOG_DB_URL: "postgres://${POSTGRES_USER:-blinkut}:${POSTGRES_PASSWORD:-blinkut_secret}@postgres:5432/catalog_db?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      KAFKA_BROKERS: "redpanda:29092"
+    logging: *default-logging
+
+  notifier:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-notifier
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    entrypoint: ["/usr/local/bin/notifier"]
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8084"
+      REDIS_ADDR: "redis:6379"
+      KAFKA_BROKERS: "redpanda:29092"
+    logging: *default-logging
+
+  aiops:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-aiops
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    entrypoint: ["/usr/local/bin/aiops"]
+    depends_on:
+      - prometheus
+      - loki
+    environment:
+      PORT: "8085"
+      PROMETHEUS_URL: "http://prometheus:9090"
+      LOKI_URL: "http://loki:3100"
+      GATEWAY_URL: "http://gateway:8080"
+      INVENTORY_URL: "http://inventory:8081"
+      CHECKOUT_URL: "http://checkout:8082"
+      CATALOG_URL: "http://catalog:8083"
+      NOTIFIER_URL: "http://notifier:8084"
+      AIOPS_URL: "http://aiops:8085"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+    logging: *default-logging
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: blinkut-suite:prod
+    container_name: blinkut-gateway
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.75
+    entrypoint: ["/usr/local/bin/gateway"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      inventory:
+        condition: service_started
+      checkout:
+        condition: service_started
+      catalog:
+        condition: service_started
+    environment:
+      PORT: "8080"
+      ENABLE_EVAL_HOOKS: "${ENABLE_EVAL_HOOKS:-true}"
+      INVENTORY_URL: "http://inventory:8081"
+      CHECKOUT_URL: "http://checkout:8082"
+      CATALOG_URL: "http://catalog:8083"
+      NOTIFIER_URL: "http://notifier:8084"
+      AIOPS_URL: "http://aiops:8085"
+      GRAFANA_URL: "http://grafana:3000"
+      REDIS_ADDR: "redis:6379"
+      JWT_SECRET: "${JWT_SECRET:-blinkut-prod-jwt-secret-change-me}"
+      INTERNAL_AUTH_SECRET: "${INTERNAL_AUTH_SECRET:-blinkut-prod-internal-secret-change-me}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: blinkut-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      - gateway
+      - grafana
+      - aiops
+    environment:
+      DOMAIN: "${DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *default-logging
+
+volumes:
+  pg_data:
+  redpanda_data:
+  redis_data:
+  prometheus_data:
+  loki_data:
+  grafana_data:
+  caddy_data:
+  caddy_config:
