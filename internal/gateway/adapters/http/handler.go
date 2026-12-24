@@ -188,9 +188,10 @@ type RouterConfig struct {
 	InventoryProxy    ports.UpstreamProxy
 	CheckoutProxy     ports.UpstreamProxy
 	CatalogProxy      ports.UpstreamProxy
-	AIOpsProxy        http.Handler
-	GrafanaProxy      http.Handler
-	ServiceHealthURLs map[string]string
+	AIOpsProxy         http.Handler
+	GrafanaProxy       http.Handler
+	GrafanaRedirectURL string
+	ServiceHealthURLs  map[string]string
 	ReadinessCheck    func(context.Context) error
 	Logger            *slog.Logger
 	RED               *metrics.REDMetrics
@@ -205,9 +206,10 @@ type Handler struct {
 	inventoryProxy    ports.UpstreamProxy
 	checkoutProxy     ports.UpstreamProxy
 	catalogProxy      ports.UpstreamProxy
-	aiopsProxy        http.Handler
-	grafanaProxy      http.Handler
-	serviceHealthURLs map[string]string
+	aiopsProxy         http.Handler
+	grafanaProxy       http.Handler
+	grafanaRedirectURL string
+	serviceHealthURLs  map[string]string
 	healthClient      *http.Client
 	readinessCheck    func(context.Context) error
 	log               *slog.Logger
@@ -237,9 +239,10 @@ func NewRouterWithConfig(cfg RouterConfig) http.Handler {
 		inventoryProxy:    cfg.InventoryProxy,
 		checkoutProxy:     cfg.CheckoutProxy,
 		catalogProxy:      cfg.CatalogProxy,
-		aiopsProxy:        cfg.AIOpsProxy,
-		grafanaProxy:      cfg.GrafanaProxy,
-		serviceHealthURLs: cfg.ServiceHealthURLs,
+		aiopsProxy:         cfg.AIOpsProxy,
+		grafanaProxy:       cfg.GrafanaProxy,
+		grafanaRedirectURL: cfg.GrafanaRedirectURL,
+		serviceHealthURLs:  cfg.ServiceHealthURLs,
 		healthClient:      &http.Client{Timeout: 500 * time.Millisecond},
 		readinessCheck:    cfg.ReadinessCheck,
 		log:               cfg.Logger,
@@ -333,6 +336,10 @@ func (h *Handler) handleOpsAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGrafanaRedirect(w http.ResponseWriter, r *http.Request) {
+	if h.grafanaRedirectURL != "" {
+		http.Redirect(w, r, h.grafanaRedirectURL, http.StatusTemporaryRedirect)
+		return
+	}
 	if h.grafanaProxy == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "grafana service unavailable")
 		return
@@ -341,6 +348,10 @@ func (h *Handler) handleGrafanaRedirect(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleGrafana(w http.ResponseWriter, r *http.Request) {
+	if h.grafanaRedirectURL != "" {
+		http.Redirect(w, r, h.grafanaRedirectURL, http.StatusTemporaryRedirect)
+		return
+	}
 	if h.grafanaProxy == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "grafana service unavailable")
 		return

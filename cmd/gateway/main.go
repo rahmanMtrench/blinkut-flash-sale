@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -158,17 +159,25 @@ func main() {
 
 	red := metrics.NewRED("gateway", prometheus.DefaultRegisterer)
 	aiopsProxy := newReverseProxy(aiopsURL, log)
-	grafanaProxy := newReverseProxy(grafanaURL, log)
+	grafanaRedirectURL := strings.TrimSpace(os.Getenv("GRAFANA_PUBLIC_URL"))
+	if grafanaRedirectURL == "" && strings.HasPrefix(grafanaURL, "https://") {
+		grafanaRedirectURL = grafanaURL
+	}
+	var grafanaProxy http.Handler
+	if grafanaRedirectURL == "" {
+		grafanaProxy = newReverseProxy(grafanaURL, log)
+	}
 	router := httpadapter.NewRouterWithConfig(httpadapter.RouterConfig{
-		EvalSetup:      evalUC,
-		JWTManager:     jwtMgr,
-		RateLimiter:    limiter,
-		WaitingRoom:    waitingRoom,
-		InventoryProxy: invProxy,
-		CheckoutProxy:  chkProxy,
-		CatalogProxy:   catProxy,
-		AIOpsProxy:     aiopsProxy,
-		GrafanaProxy:   grafanaProxy,
+		EvalSetup:          evalUC,
+		JWTManager:         jwtMgr,
+		RateLimiter:        limiter,
+		WaitingRoom:        waitingRoom,
+		InventoryProxy:     invProxy,
+		CheckoutProxy:      chkProxy,
+		CatalogProxy:       catProxy,
+		AIOpsProxy:         aiopsProxy,
+		GrafanaProxy:       grafanaProxy,
+		GrafanaRedirectURL: grafanaRedirectURL,
 		ServiceHealthURLs: map[string]string{
 			"inventory": inventoryURL,
 			"checkout":  checkoutURL,

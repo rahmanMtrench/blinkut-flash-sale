@@ -168,3 +168,25 @@ func TestEvalSetupEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayGrafanaRedirect(t *testing.T) {
+	t.Parallel()
+
+	const target = "https://example.grafana.net/public-dashboards/abc123"
+	h := httpadapter.NewRouterWithConfig(httpadapter.RouterConfig{
+		GrafanaRedirectURL: target,
+		Logger:             logger.New("gateway", slog.LevelError, io.Discard),
+	})
+
+	for _, path := range []string{"/grafana", "/grafana/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("GET %s status = %d, want 307", path, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != target {
+			t.Fatalf("GET %s Location = %q, want %q", path, got, target)
+		}
+	}
+}
