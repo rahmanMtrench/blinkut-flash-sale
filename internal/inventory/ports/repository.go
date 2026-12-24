@@ -154,3 +154,24 @@ type IDGenerator interface {
 type Clock interface {
 	Now() time.Time
 }
+
+// StockStats summarizes authoritative stock ledger and reservation counts for a
+// (store_id, product_id) pair, used by internal evaluation stats hooks.
+type StockStats struct {
+	StoreID               string `json:"store_id"`
+	ProductID             string `json:"product_id"`
+	TotalStock            int    `json:"total_stock"`
+	AvailableStock        int    `json:"available_stock"`
+	ReservedStock         int    `json:"reserved_stock"`
+	Version               int64  `json:"version"`
+	HeldReservations      int    `json:"held_reservations"`
+	ConfirmedReservations int    `json:"confirmed_reservations"`
+	ReleasedReservations  int    `json:"released_reservations"`
+	ExpiredReservations   int    `json:"expired_reservations"`
+}
+
+// StockStatsReader is an optional read-only port for querying authoritative stock
+// and reservation counts for a (store_id, product_id) pair.
+type StockStatsReader interface {
+	GetStockStats(ctx context.Context, storeID, productID string) (StockStats, error)
+}

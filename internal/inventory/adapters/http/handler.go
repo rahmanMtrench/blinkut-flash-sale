@@ -77,6 +77,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	mux.Handle("POST /api/cart/release", h.requireCartAuth(http.HandlerFunc(h.handleCartRelease)))
 
 	mux.Handle("POST /internal/seed", h.requireInternalAuth(http.HandlerFunc(h.handleSeed)))
+	mux.Handle("GET /internal/stats", h.requireInternalAuth(http.HandlerFunc(h.handleStats)))
 	mux.Handle("GET /internal/reservations/{id}", h.requireInternalAuth(http.HandlerFunc(h.handleGetReservation)))
 	mux.Handle("POST /internal/reservations/{id}/confirm", h.requireInternalAuth(http.HandlerFunc(h.handleConfirmReservation)))
 	mux.Handle("POST /internal/reservations/{id}/release", h.requireInternalAuth(http.HandlerFunc(h.handleReleaseReservation)))
@@ -244,6 +245,18 @@ func (h *Handler) handleGetReservation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toReservationResponse(res))
+}
+
+// handleStats returns authoritative inventory stock and reservation counts for /internal/stats.
+func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
+	storeID := strings.TrimSpace(r.URL.Query().Get("store_id"))
+	productID := strings.TrimSpace(r.URL.Query().Get("product_id"))
+	stats, err := h.svc.GetStockStats(r.Context(), storeID, productID)
+	if err != nil {
+		h.writeDomainError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, stats)
 }
 
 type confirmRequest struct {

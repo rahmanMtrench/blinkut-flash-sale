@@ -87,6 +87,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	mux.Handle("POST /api/checkout", h.requireAuth(http.HandlerFunc(h.handleCheckout)))
 	mux.Handle("GET /api/orders/{id}", h.requireAuth(http.HandlerFunc(h.handleGetOrder)))
 	mux.HandleFunc("POST /api/payments/webhook", h.handlePaymentWebhook)
+	mux.Handle("GET /internal/stats", h.requireInternalAuth(http.HandlerFunc(h.handleInternalStats)))
 
 	var root http.Handler = mux
 	if cfg.RED != nil {
@@ -123,6 +124,24 @@ func (h *Handler) requireAuth(next http.Handler) http.Handler {
 		}
 		h.jwt.HTTPMiddleware(next).ServeHTTP(w, r)
 	})
+}
+
+func (h *Handler) requireInternalAuth(next http.Handler) http.Handler {
+	if h.internalAuth == nil {
+		return next
+	}
+	return h.internalAuth.HTTPMiddleware(time.Now)(next)
+}
+
+func (h *Handler) handleInternalStats(w http.ResponseWriter, r *http.Request) {
+	storeID := strings.TrimSpace(r.URL.Query().Get("store_id"))
+	productID := strings.TrimSpace(r.URL.Query().Get("product_id"))
+	stats, err := h.saga.GetOrderStats(r.Context(), storeID, productID)
+	if err != nil {
+		h.writeDomainError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, stats)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {

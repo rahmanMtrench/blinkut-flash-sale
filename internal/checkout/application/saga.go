@@ -190,6 +190,19 @@ func (s *SagaService) GetOrder(ctx context.Context, orderID string) (domain.Orde
 	return ord.ToView(), nil
 }
 
+// GetOrderStats returns checkout order counts grouped by status for (storeID, productID)
+// when the underlying repository implements ports.OrderStatsReader.
+func (s *SagaService) GetOrderStats(ctx context.Context, storeID, productID string) (ports.OrderStats, error) {
+	if storeID == "" || productID == "" {
+		return ports.OrderStats{}, fmt.Errorf("%w: store_id and product_id are required", domain.ErrInvalidInput)
+	}
+	reader, ok := s.repo.(ports.OrderStatsReader)
+	if !ok {
+		return ports.OrderStats{}, errors.New("checkout: order stats reader not supported")
+	}
+	return reader.GetOrderStats(ctx, storeID, productID)
+}
+
 // GetOrderForUser fetches an order by ID and verifies ownership against userID,
 // returning domain.ErrOrderForbidden if the order belongs to a different user.
 func (s *SagaService) GetOrderForUser(ctx context.Context, userID, orderID string) (domain.OrderView, error) {

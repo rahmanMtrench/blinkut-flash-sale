@@ -593,3 +593,29 @@ func insertOutbox(ctx context.Context, tx pgx.Tx, msg ports.OutboxMessage) error
 	}
 	return nil
 }
+
+// GetOrderStats returns checkout order counts grouped by status for (storeID, productID).
+func (r *Repository) GetOrderStats(ctx context.Context, storeID, productID string) (ports.OrderStats, error) {
+	stats := ports.OrderStats{
+		StoreID:   storeID,
+		ProductID: productID,
+	}
+	err := r.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'PAYMENT_PENDING' THEN 1 ELSE 0 END), 0)
+		FROM orders
+		WHERE store_id = $1 AND product_id = $2
+	`, storeID, productID).Scan(
+		&stats.ConfirmedOrders,
+		&stats.FailedOrders,
+		&stats.CancelledOrders,
+		&stats.PaymentPendingOrders,
+	)
+	if err != nil {
+		return ports.OrderStats{}, fmt.Errorf("postgres: get order stats: %w", err)
+	}
+	return stats, nil
+}

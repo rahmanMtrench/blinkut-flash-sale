@@ -206,3 +206,18 @@ type IDGenerator interface {
 type Clock interface {
 	Now() time.Time
 }
+
+// OrderStats summarizes checkout order counts by status for a (store_id, product_id) pair.
+type OrderStats struct {
+	StoreID              string `json:"store_id"`
+	ProductID            string `json:"product_id"`
+	ConfirmedOrders      int    `json:"confirmed_orders"`
+	FailedOrders         int    `json:"failed_orders"`
+	CancelledOrders      int    `json:"cancelled_orders"`
+	PaymentPendingOrders int    `json:"payment_pending_orders"`
+}
+
+// OrderStatsReader is an optional read-only port for querying checkout order counts.
+type OrderStatsReader interface {
+	GetOrderStats(ctx context.Context, storeID, productID string) (OrderStats, error)
+}

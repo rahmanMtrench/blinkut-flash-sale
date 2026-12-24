@@ -524,3 +524,42 @@ func insertOutbox(ctx context.Context, tx pgx.Tx, msg ports.OutboxMessage) error
 	}
 	return nil
 }
+
+// GetStockStats returns authoritative stock ledger counters and reservation counts by
+// status for (storeID, productID).
+func (r *Repository) GetStockStats(ctx context.Context, storeID, productID string) (ports.StockStats, error) {
+	stats := ports.StockStats{
+		StoreID:   storeID,
+		ProductID: productID,
+	}
+	err := r.pool.QueryRow(ctx, `
+		SELECT total_stock, available_stock, reserved_stock, version
+		FROM inventory_items
+		WHERE store_id = $1 AND product_id = $2
+	`, storeID, productID).Scan(&stats.TotalStock, &stats.AvailableStock, &stats.ReservedStock, &stats.Version)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ports.StockStats{}, domain.ErrReservationNotFound
+		}
+		return ports.StockStats{}, fmt.Errorf("postgres: get stock stats item: %w", err)
+	}
+
+	err = r.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN status = 'HELD' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'RELEASED' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END), 0)
+		FROM reservations
+		WHERE store_id = $1 AND product_id = $2
+	`, storeID, productID).Scan(
+		&stats.HeldReservations,
+		&stats.ConfirmedReservations,
+		&stats.ReleasedReservations,
+		&stats.ExpiredReservations,
+	)
+	if err != nil {
+		return ports.StockStats{}, fmt.Errorf("postgres: get stock stats reservations: %w", err)
+	}
+	return stats, nil
+}

@@ -302,6 +302,19 @@ func (s *Service) GetReservation(ctx context.Context, reservationID string) (dom
 	return s.repo.GetReservation(ctx, reservationID)
 }
 
+// GetStockStats returns authoritative stock ledger and reservation counts for (storeID, productID)
+// when the underlying repository implements ports.StockStatsReader.
+func (s *Service) GetStockStats(ctx context.Context, storeID, productID string) (ports.StockStats, error) {
+	if storeID == "" || productID == "" {
+		return ports.StockStats{}, fmt.Errorf("%w: store_id and product_id are required", domain.ErrInvalidInput)
+	}
+	reader, ok := s.repo.(ports.StockStatsReader)
+	if !ok {
+		return ports.StockStats{}, errors.New("inventory: stock stats reader not supported")
+	}
+	return reader.GetStockStats(ctx, storeID, productID)
+}
+
 // buildOutboxMessage marshals an events.Envelope and correlation headers into a ports.OutboxMessage
 // targeting TopicInventoryEvents partitioned strictly by productID.
 func buildOutboxMessage(
