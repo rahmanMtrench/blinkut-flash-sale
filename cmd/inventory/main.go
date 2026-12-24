@@ -89,7 +89,9 @@ func main() {
 	ids := uuidGenerator{}
 	clock := utcClock{}
 
-	svc, err := application.NewService(repo, ids, clock)
+	svc, err := application.NewServiceWithConfig(repo, ids, clock, application.ServiceConfig{
+		Registerer: prometheus.DefaultRegisterer,
+	})
 	if err != nil {
 		log.Error("failed to initialize inventory service", slog.String("error", err.Error()))
 		os.Exit(1)

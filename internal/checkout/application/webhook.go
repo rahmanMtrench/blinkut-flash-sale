@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/domain"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/ports"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
@@ -30,6 +31,7 @@ type WebhookConfig struct {
 	CompMaxAttempts  int
 	CompBaseBackoff  time.Duration
 	CompMaxBackoff   time.Duration
+	Registerer       prometheus.Registerer
 	Logger           *slog.Logger
 }
 
@@ -44,6 +46,7 @@ type WebhookProcessor struct {
 	clock     ports.Clock
 	cfg       WebhookConfig
 
+	outcomes  *prometheus.CounterVec
 	compCh    chan ports.CompensationJob
 	wg        sync.WaitGroup
 	startOnce sync.Once
@@ -97,6 +100,8 @@ func NewWebhookProcessor(
 		cfg.Logger = slog.Default()
 	}
 
+	outcomes := registerSagaOutcomesMetric(cfg.Registerer)
+
 	return &WebhookProcessor{
 		repo:      repo,
 		inventory: inventory,
@@ -104,6 +109,7 @@ func NewWebhookProcessor(
 		ids:       ids,
 		clock:     clock,
 		cfg:       cfg,
+		outcomes:  outcomes,
 		compCh:    make(chan ports.CompensationJob, cfg.CompQueueSize),
 	}, nil
 }
@@ -202,6 +208,9 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, wh domain.PaymentW
 			return err
 		}
 		if res.ExpiredAndRefund {
+			if p.outcomes != nil {
+				p.outcomes.WithLabelValues("compensated").Inc()
+			}
 			payID := res.Order.PaymentIntentID
 			if payID == "" {
 				payID = wh.PaymentID
@@ -217,6 +226,8 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, wh domain.PaymentW
 					slog.String("error", err.Error()),
 				)
 			}
+		} else if p.outcomes != nil {
+			p.outcomes.WithLabelValues("confirmed").Inc()
 		}
 		return nil
 
@@ -337,5 +348,29 @@ func (p *WebhookProcessor) processCompensationJob(ctx context.Context, job ports
 			slog.String("order_id", job.OrderID),
 			slog.String("error", err.Error()),
 		)
+	} else if p.outcomes != nil {
+		p.outcomes.WithLabelValues("compensated").Inc()
 	}
+}
+
+func registerSagaOutcomesMetric(reg prometheus.Registerer) *prometheus.CounterVec {
+	if reg == nil {
+		return nil
+	}
+	col := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "checkout_saga_outcomes_total",
+		Help: "Total number of checkout saga terminal outcomes by type.",
+	}, []string{"outcome"})
+	if err := reg.Register(col); err != nil {
+		var already prometheus.AlreadyRegisteredError
+		if errors.As(err, &already) {
+			if existing, ok := already.ExistingCollector.(*prometheus.CounterVec); ok {
+				col = existing
+			}
+		}
+	}
+	for _, o := range []string{"confirmed", "failed", "compensated"} {
+		col.WithLabelValues(o).Add(0)
+	}
+	return col
 }

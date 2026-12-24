@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/domain"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/checkout/ports"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
@@ -25,6 +26,7 @@ type CompensatorConfig struct {
 	PaymentTTL       time.Duration
 	BatchSize        int
 	InventoryTimeout time.Duration
+	Registerer       prometheus.Registerer
 	Logger           *slog.Logger
 }
 
@@ -37,6 +39,7 @@ type TimeoutCompensator struct {
 	ids       ports.IDGenerator
 	clock     ports.Clock
 	cfg       CompensatorConfig
+	outcomes  *prometheus.CounterVec
 }
 
 // NewTimeoutCompensator constructs a TimeoutCompensator. Returns an error if any required
@@ -82,6 +85,7 @@ func NewTimeoutCompensator(
 		ids:       ids,
 		clock:     clock,
 		cfg:       cfg,
+		outcomes:  registerSagaOutcomesMetric(cfg.Registerer),
 	}, nil
 }
 
@@ -163,6 +167,8 @@ func (c *TimeoutCompensator) RunOnce(ctx context.Context) error {
 				slog.String("order_id", ord.ID),
 				slog.String("error", err.Error()),
 			)
+		} else if c.outcomes != nil {
+			c.outcomes.WithLabelValues("failed").Inc()
 		}
 	}
 

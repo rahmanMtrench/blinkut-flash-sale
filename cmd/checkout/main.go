@@ -120,6 +120,7 @@ func main() {
 		InventoryTimeout: 2 * time.Second,
 		CompWorkers:      8,
 		CompQueueSize:    512,
+		Registerer:       prometheus.DefaultRegisterer,
 		Logger:           log,
 	})
 	if err != nil {
@@ -132,6 +133,7 @@ func main() {
 		PaymentTTL:       paymentTTL,
 		BatchSize:        100,
 		InventoryTimeout: 2 * time.Second,
+		Registerer:       prometheus.DefaultRegisterer,
 		Logger:           log,
 	})
 	if err != nil {

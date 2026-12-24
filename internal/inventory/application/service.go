@@ -9,23 +9,37 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/domain"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/inventory/ports"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/events"
 )
 
+// ServiceConfig configures optional Prometheus instrumentation for Service.
+type ServiceConfig struct {
+	Registerer prometheus.Registerer
+}
+
 // Service orchestrates atomic inventory seeding, reservation, confirmation, and release
 // against an InventoryRepository port. Safe for concurrent use across goroutines.
 type Service struct {
-	repo  ports.InventoryRepository
-	ids   ports.IDGenerator
-	clock ports.Clock
+	repo         ports.InventoryRepository
+	ids          ports.IDGenerator
+	clock        ports.Clock
+	resTotal     *prometheus.CounterVec
+	oversellTotal prometheus.Counter
 }
 
 // NewService constructs an Inventory Service backed by repo, ids, and clock.
 // Returns an error if any dependency is nil.
 func NewService(repo ports.InventoryRepository, ids ports.IDGenerator, clock ports.Clock) (*Service, error) {
+	return NewServiceWithConfig(repo, ids, clock, ServiceConfig{})
+}
+
+// NewServiceWithConfig constructs an Inventory Service with optional Prometheus metrics.
+// Returns an error if any required dependency is nil.
+func NewServiceWithConfig(repo ports.InventoryRepository, ids ports.IDGenerator, clock ports.Clock, cfg ServiceConfig) (*Service, error) {
 	if repo == nil {
 		return nil, errors.New("inventory: repository must not be nil")
 	}
@@ -35,10 +49,48 @@ func NewService(repo ports.InventoryRepository, ids ports.IDGenerator, clock por
 	if clock == nil {
 		return nil, errors.New("inventory: clock must not be nil")
 	}
+
+	var resTotal *prometheus.CounterVec
+	var oversellTotal prometheus.Counter
+	if cfg.Registerer != nil {
+		resTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "inventory_reservations_total",
+			Help: "Total number of inventory reservation transitions by status.",
+		}, []string{"status"})
+		oversellTotal = prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "inventory_oversell_attempts_total",
+			Help: "Total number of detected oversell invariant breaches (always 0).",
+		})
+		if err := cfg.Registerer.Register(resTotal); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if !errors.As(err, &already) {
+				return nil, fmt.Errorf("inventory: register reservations metric: %w", err)
+			}
+			if existing, ok := already.ExistingCollector.(*prometheus.CounterVec); ok {
+				resTotal = existing
+			}
+		}
+		if err := cfg.Registerer.Register(oversellTotal); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if !errors.As(err, &already) {
+				return nil, fmt.Errorf("inventory: register oversell metric: %w", err)
+			}
+			if existing, ok := already.ExistingCollector.(prometheus.Counter); ok {
+				oversellTotal = existing
+			}
+		}
+		for _, st := range []string{"held", "confirmed", "released", "expired"} {
+			resTotal.WithLabelValues(st).Add(0)
+		}
+		oversellTotal.Add(0)
+	}
+
 	return &Service{
-		repo:  repo,
-		ids:   ids,
-		clock: clock,
+		repo:          repo,
+		ids:           ids,
+		clock:         clock,
+		resTotal:      resTotal,
+		oversellTotal: oversellTotal,
 	}, nil
 }
 
@@ -107,7 +159,7 @@ func (s *Service) Reserve(
 	eventID := s.ids.NewID()
 	expiresAt := now.Add(ttl)
 
-	return s.repo.Reserve(ctx, ports.ReserveParams{
+	res, err := s.repo.Reserve(ctx, ports.ReserveParams{
 		ReservationID: resID,
 		StoreID:       storeID,
 		ProductID:     productID,
@@ -116,6 +168,9 @@ func (s *Service) Reserve(
 		ExpiresAt:     expiresAt,
 		Now:           now,
 		BuildOutbox: func(snap ports.StockSnapshot) (ports.OutboxMessage, error) {
+			if snap.AvailableStock < 0 && s.oversellTotal != nil {
+				s.oversellTotal.Inc()
+			}
 			avail := snap.AvailableStock
 			return buildOutboxMessage(
 				eventID,
@@ -138,6 +193,10 @@ func (s *Service) Reserve(
 			)
 		},
 	})
+	if err == nil && s.resTotal != nil {
+		s.resTotal.WithLabelValues("held").Inc()
+	}
+	return res, err
 }
 
 // Confirm locks the reservation FOR UPDATE, transitions HELD -> CONFIRMED, decrements
@@ -158,7 +217,7 @@ func (s *Service) Confirm(ctx context.Context, reservationID string, orderID ...
 		resolvedOrderID = orderID[0]
 	}
 
-	return s.repo.Confirm(ctx, ports.ConfirmParams{
+	res, err := s.repo.Confirm(ctx, ports.ConfirmParams{
 		ReservationID: reservationID,
 		OrderID:       resolvedOrderID,
 		Now:           now,
@@ -184,6 +243,10 @@ func (s *Service) Confirm(ctx context.Context, reservationID string, orderID ...
 			)
 		},
 	})
+	if err == nil && s.resTotal != nil {
+		s.resTotal.WithLabelValues("confirmed").Inc()
+	}
+	return res, err
 }
 
 // Release locks the reservation FOR UPDATE, transitions HELD -> RELEASED, restores
@@ -198,7 +261,7 @@ func (s *Service) Release(ctx context.Context, reservationID, reason string) (do
 	now := s.clock.Now().UTC()
 	eventID := s.ids.NewID()
 
-	return s.repo.Release(ctx, ports.ReleaseParams{
+	res, err := s.repo.Release(ctx, ports.ReleaseParams{
 		ReservationID: reservationID,
 		Reason:        reason,
 		Now:           now,
@@ -224,6 +287,10 @@ func (s *Service) Release(ctx context.Context, reservationID, reason string) (do
 			)
 		},
 	})
+	if err == nil && s.resTotal != nil {
+		s.resTotal.WithLabelValues("released").Inc()
+	}
+	return res, err
 }
 
 // GetReservation fetches a reservation by ID, returning domain.ErrInvalidInput for a blank ID
