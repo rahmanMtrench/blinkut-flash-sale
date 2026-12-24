@@ -27,6 +27,7 @@ type ProjectorConfig struct {
 	CacheTTL   time.Duration
 	DBTimeout  time.Duration
 	Registerer prometheus.Registerer
+	Velocity   VelocityRecorder
 	Logger     *slog.Logger
 }
 
@@ -164,6 +165,22 @@ func (p *Projector) HandleRecord(ctx context.Context, rec ports.IncomingRecord) 
 			)
 		}
 		cancelCache()
+	}
+
+	if p.cfg.Velocity != nil && res.Product != nil {
+		isSale := delta.EventType == domain.EventTypeInventoryReserved || delta.EventType == domain.EventTypeInventoryConfirmed
+		qty := delta.Quantity
+		if qty <= 0 && delta.Delta < 0 {
+			qty = -delta.Delta
+		}
+		p.cfg.Velocity.Record(VelocityEvent{
+			StoreID:        delta.StoreID,
+			ProductID:      delta.ProductID,
+			Quantity:       qty,
+			AvailableStock: res.Product.AvailableStock,
+			StockOnly:      !isSale,
+			OccurredAt:     delta.OccurredAt,
+		})
 	}
 
 	p.cfg.Logger.InfoContext(ctx, "catalog projection updated",

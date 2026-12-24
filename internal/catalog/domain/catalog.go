@@ -60,8 +60,9 @@ type InventoryEventDelta struct {
 	IsFlashSale       bool
 	HasIsFlashSale    bool
 	AuthoritativeStock *int
-	Delta             int
-	Version           int64
+	Quantity           int
+	Delta              int
+	Version            int64
 }
 
 // ApplyResult reports the outcome of applying an InventoryEventDelta inside a
@@ -168,6 +169,7 @@ func ParseInventoryEvent(raw []byte) (InventoryEventDelta, error) {
 		}
 		fillIDs(&delta, p.StoreID, p.ProductID)
 		delta.AuthoritativeStock = p.AvailableStock
+		delta.Quantity = p.Quantity
 		delta.Delta = -p.Quantity
 		delta.Version = p.Version
 
@@ -184,6 +186,7 @@ func ParseInventoryEvent(raw []byte) (InventoryEventDelta, error) {
 		}
 		fillIDs(&delta, p.StoreID, p.ProductID)
 		delta.AuthoritativeStock = p.AvailableStock
+		delta.Quantity = p.Quantity
 		delta.Delta = 0
 		delta.Version = p.Version
 

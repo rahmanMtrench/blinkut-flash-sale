@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/catalog/application"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/catalog/domain"
@@ -18,6 +19,7 @@ import (
 // RouterConfig configures the Catalog HTTP router dependencies and probes.
 type RouterConfig struct {
 	Reader         *application.Reader
+	Velocity       *application.VelocityTracker
 	ReadinessCheck func(context.Context) error
 	Logger         *slog.Logger
 	RED            *metrics.REDMetrics
@@ -26,6 +28,7 @@ type RouterConfig struct {
 // Handler serves HTTP endpoints for the Blinkut Catalog Service.
 type Handler struct {
 	reader         *application.Reader
+	velocity       *application.VelocityTracker
 	readinessCheck func(context.Context) error
 	log            *slog.Logger
 }
@@ -38,6 +41,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	}
 	h := &Handler{
 		reader:         cfg.Reader,
+		velocity:       cfg.Velocity,
 		readinessCheck: cfg.ReadinessCheck,
 		log:            cfg.Logger,
 	}
@@ -49,6 +53,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		mux.Handle("GET /metrics", cfg.RED.Handler())
 	}
 	mux.HandleFunc("GET /api/stores/{storeId}/products", h.handleListStoreProducts)
+	mux.HandleFunc("GET /api/analytics/restock-suggestions", h.handleRestockSuggestions)
 
 	var root http.Handler = mux
 	if cfg.RED != nil {
@@ -98,5 +103,20 @@ func (h *Handler) handleListStoreProducts(w http.ResponseWriter, r *http.Request
 	httpx.WriteJSON(w, http.StatusOK, domain.StoreProductsResponse{
 		StoreID:  storeID,
 		Products: products,
+	})
+}
+
+func (h *Handler) handleRestockSuggestions(w http.ResponseWriter, _ *http.Request) {
+	now := time.Now().UTC()
+	var suggestions []application.RestockSuggestion
+	if h.velocity != nil {
+		suggestions = h.velocity.Suggestions(now)
+	}
+	if suggestions == nil {
+		suggestions = []application.RestockSuggestion{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, application.RestockSuggestionsResponse{
+		GeneratedAt: now,
+		Suggestions: suggestions,
 	})
 }

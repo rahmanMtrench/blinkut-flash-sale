@@ -74,10 +74,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	velocity := application.NewVelocityTracker(application.VelocityConfig{})
+
 	projector, err := application.NewProjector(repo, cache, application.ProjectorConfig{
 		CacheTTL:   30 * time.Second,
 		DBTimeout:  2 * time.Second,
 		Registerer: prometheus.DefaultRegisterer,
+		Velocity:   velocity,
 		Logger:     log,
 	})
 	if err != nil {
@@ -112,6 +115,7 @@ func main() {
 	}
 
 	workersCtx, cancelWorkers := context.WithCancel(coord.Context())
+	velocity.Start(workersCtx)
 	var workersWG sync.WaitGroup
 	workersWG.Add(1)
 	go func() {
@@ -132,15 +136,16 @@ func main() {
 		}()
 		select {
 		case <-done:
-			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+		return velocity.Drain(ctx)
 	})
 
 	red := metrics.NewRED("catalog", prometheus.DefaultRegisterer)
 	router := httpadapter.NewRouter(httpadapter.RouterConfig{
 		Reader:         reader,
+		Velocity:       velocity,
 		ReadinessCheck: pool.Ping,
 		Logger:         log,
 		RED:            red,
