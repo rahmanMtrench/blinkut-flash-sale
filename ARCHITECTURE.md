@@ -10,9 +10,9 @@ Blinkut separates **inventory mutation authority** from **high-fanout catalog re
 
 | Boundary | Consistency Guarantee | Mechanism |
 | :--- | :--- | :--- |
-| **Write Authority (`inventory_db`)** | **Linearizable / Strict ACID** per `(store_id, product_id)` | Single-row conditional `UPDATE ... WHERE available_stock >= $1` + reservation `INSERT` + `outbox_events` `INSERT` inside one PostgreSQL transaction ([repo.go](file:///d:/freelance/blunkit/internal/inventory/adapters/postgres/repo.go)). |
-| **Order & Idempotency (`checkout_db`)** | **Strict ACID** per `order_id` and `Idempotency-Key` | Atomic `idempotency_keys` lock row + `orders` mutation + `outbox_events` `INSERT` in one TX ([repo.go](file:///d:/freelance/blunkit/internal/checkout/adapters/postgres/repo.go)). |
-| **Catalog Read Model (`catalog_db` + Redis)** | **Sub-second Eventual Consistency** (monotonic per SKU) | Outbox Relay (`50ms` poll) -> Redpanda `inventory.events` -> Catalog consumer commits `processed_events` + `WHERE last_event_version < EXCLUDED.last_event_version`, then invalidates Redis ([repo.go](file:///d:/freelance/blunkit/internal/catalog/adapters/postgres/repo.go)). |
+| **Write Authority (`inventory_db`)** | **Linearizable / Strict ACID** per `(store_id, product_id)` | Single-row conditional `UPDATE ... WHERE available_stock >= $1` + reservation `INSERT` + `outbox_events` `INSERT` inside one PostgreSQL transaction ([repo.go](internal/inventory/adapters/postgres/repo.go)). |
+| **Order & Idempotency (`checkout_db`)** | **Strict ACID** per `order_id` and `Idempotency-Key` | Atomic `idempotency_keys` lock row + `orders` mutation + `outbox_events` `INSERT` in one TX ([repo.go](internal/checkout/adapters/postgres/repo.go)). |
+| **Catalog Read Model (`catalog_db` + Redis)** | **Sub-second Eventual Consistency** (monotonic per SKU) | Outbox Relay (`50ms` poll) -> Redpanda `inventory.events` -> Catalog consumer commits `processed_events` + `WHERE last_event_version < EXCLUDED.last_event_version`, then invalidates Redis ([repo.go](internal/catalog/adapters/postgres/repo.go)). |
 
 **Why this matters:** Thousands of concurrent shoppers polling `GET /api/stores/{storeId}/products` hit Redis (`30s` TTL) or `catalog_db` via `singleflight` and **never** acquire row locks on `inventory_db.inventory_items`.
 
@@ -24,22 +24,22 @@ Blinkut separates **inventory mutation authority** from **high-fanout catalog re
 - **Race:** 1,000 shoppers request the last 10 units simultaneously while the background TTL reaper sweeps expired `HELD` holds.
 - **Solution:**
   1. `Reserve` executes `UPDATE inventory_items SET available_stock = available_stock - $1, reserved_stock = reserved_stock + $1, version = version + 1 WHERE store_id = $2 AND product_id = $3 AND available_stock >= $1`—making overselling mathematically impossible at the storage engine level.
-  2. `TTLReaper` discovers expired rows using `SELECT id FROM reservations WHERE status = 'HELD' AND expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED` ([repo.go](file:///d:/freelance/blunkit/internal/inventory/adapters/postgres/repo.go#L68-L74)), preventing reaper workers from deadlocking against concurrent `Confirm`/`Release` transactions.
+  2. `TTLReaper` discovers expired rows using `SELECT id FROM reservations WHERE status = 'HELD' AND expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED` ([repo.go](internal/inventory/adapters/postgres/repo.go#L68-L74)), preventing reaper workers from deadlocking against concurrent `Confirm`/`Release` transactions.
 
 ### B. Late Payment Webhook Arriving Milliseconds After Reservation TTL Expiration
 - **Race:** A shopper's reservation expires at `t = 5m00s` and the TTL reaper restores stock; at `t = 5m01s`, the payment provider delivers a verified `SUCCEEDED` webhook.
-- **Solution:** Inside `ProcessSucceededWebhook` ([webhook.go](file:///d:/freelance/blunkit/internal/checkout/application/webhook.go#L153-L220)), Checkout locks the order `FOR UPDATE` and calls Inventory `ConfirmReservation`. `domain.Reservation.CanConfirm` ([inventory.go](file:///d:/freelance/blunkit/internal/inventory/domain/inventory.go#L79-L95)) detects `StatusExpired` / `ExpiresAt <= now` and returns `ErrReservationExpired`. Checkout then transitions the order to `CANCELLED`, writes `OrderCancelled` to `outbox_events`, and calls `payment.InitiateRefund`—protecting zero-oversell while refunding the user.
+- **Solution:** Inside `ProcessSucceededWebhook` ([webhook.go](internal/checkout/application/webhook.go#L153-L220)), Checkout locks the order `FOR UPDATE` and calls Inventory `ConfirmReservation`. `domain.Reservation.CanConfirm` ([inventory.go](internal/inventory/domain/inventory.go#L79-L95)) detects `StatusExpired` / `ExpiresAt <= now` and returns `ErrReservationExpired`. Checkout then transitions the order to `CANCELLED`, writes `OrderCancelled` to `outbox_events`, and calls `payment.InitiateRefund`—protecting zero-oversell while refunding the user.
 
 ### C. Concurrent Duplicate `Idempotency-Key` Checkout Calls
 - **Race:** A mobile client retries `POST /api/checkout` with the same `Idempotency-Key` while the first request is still mid-flight.
-- **Solution:** `IdempotencyGuard` ([idempotency.go](file:///d:/freelance/blunkit/internal/checkout/application/idempotency.go)) acquires a primary-key `IN_PROGRESS` row in `checkout_db.idempotency_keys` with `request_hash = sha256(rawBody)`.
+- **Solution:** `IdempotencyGuard` ([idempotency.go](internal/checkout/application/idempotency.go)) acquires a primary-key `IN_PROGRESS` row in `checkout_db.idempotency_keys` with `request_hash = sha256(rawBody)`.
   - Concurrent duplicate with same hash -> returns `409 Conflict` (`Retry-After: 1`) while `IN_PROGRESS`, or replays the exact cached `response_status` + `response_body` once `COMPLETED`.
   - Different payload under same key -> returns `422 Unprocessable Entity`.
   - Crash/panic before completion -> `defer` releases the `IN_PROGRESS` lock so safe retries succeed.
 
 ### D. Cold-Cache Stampede & First-Caller Cancellation on Catalog Reads
 - **Race:** Redis TTL expires on a hot store (`store-1`), and 5,000 concurrent callers arrive; Caller #1 disconnects after 5ms.
-- **Solution:** `Reader.ListByStore` ([reader.go](file:///d:/freelance/blunkit/internal/catalog/application/reader.go)) wraps the Postgres query in `singleflight.Group.DoChan` and detaches the DB context using `context.WithoutCancel(ctx)` with a bounded `2s` DB timeout. Caller #1 exits cleanly on `<-ctx.Done()`, while the single shared DB query completes and broadcasts the result to the other 4,999 callers.
+- **Solution:** `Reader.ListByStore` ([reader.go](internal/catalog/application/reader.go)) wraps the Postgres query in `singleflight.Group.DoChan` and detaches the DB context using `context.WithoutCancel(ctx)` with a bounded `2s` DB timeout. Caller #1 exits cleanly on `<-ctx.Done()`, while the single shared DB query completes and broadcasts the result to the other 4,999 callers.
 
 ---
 

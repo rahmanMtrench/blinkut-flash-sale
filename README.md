@@ -2,6 +2,8 @@
 
 A production-grade, hex-architected Go (`1.26`) flash-sale commerce platform across **500 dark stores** and **20 flash-sale products (50,000 units)** engineered for **zero oversell**, **CQRS read scalability**, **spike protection**, **durable outbox + saga compensation**, and **AI-assisted observability**.
 
+> Deep-dive design, consistency guarantees, race solutions, and 10x scaling roadmap: see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ---
 
 ## System Architecture
@@ -9,23 +11,43 @@ A production-grade, hex-architected Go (`1.26`) flash-sale commerce platform acr
 ```mermaid
 flowchart LR
     Client["Shoppers / k6 / Evaluator"] --> Caddy["Caddy HTTPS (:443)"]
-    Caddy -->|"/* "| GW["Gateway (:8080)<br/>JWT · Redis Lua RL · Waiting Room · Circuit Breakers"]
-    Caddy -->|"/grafana/*"| Graf["Grafana (:3000)<br/>RED + Business Ops Dashboard"]
-    Caddy -->|"/mcp/*, /api/ops/*"| AIOps["AI Ops Copilot (:8085)<br/>MCP stdio/SSE · /api/ops/ask"]
+    Caddy -->|"All App & API Routes"| GW["Gateway (:8080) - JWT, Redis Lua RL, Waiting Room, Circuit Breakers"]
+    Caddy -->|"/grafana/..."| Graf["Grafana (:3000) - RED and Ops Dashboard"]
+    Caddy -->|"/mcp/ and /api/ops/"| AIOps["AI Ops Copilot (:8085) - MCP stdio/SSE and /api/ops/ask"]
 
-    GW -->|"/api/cart/reserve*"| Inv["Inventory (:8081)<br/>ACID Stock + TTL Reaper + Nearest-Store"]
-    GW -->|"/api/checkout, /api/orders, /api/payments/webhook"| Chk["Checkout (:8082)<br/>Idempotency + Saga + Compensator"]
-    GW -->|"/api/stores/*/products, /api/analytics/*"| Cat["Catalog CQRS (:8083)<br/>singleflight + Redis + Velocity"]
+    GW -->|"/api/cart/reserve and smart"| Inv["Inventory (:8081) - ACID Stock, TTL Reaper, Nearest-Store"]
+    GW -->|"/api/checkout, orders, webhook"| Chk["Checkout (:8082) - Idempotency, Saga, Compensator"]
+    GW -->|"/api/stores, /api/analytics"| Cat["Catalog CQRS (:8083) - singleflight, Redis, Velocity"]
 
-    Inv -->|Outbox Relay| RP["Redpanda (Kafka)<br/>inventory.events · checkout.events · blinkut.dlq"]
-    Chk -->|Outbox Relay| RP
+    Inv -->|"Outbox Relay"| RP["Redpanda (Kafka) - inventory.events, checkout.events, blinkut.dlq"]
+    Chk -->|"Outbox Relay"| RP
     RP --> Cat
-    RP --> Notif["Notifier (:8084)<br/>16-Worker Pool + DLQ"]
-    RP -.Offset-0 Replay / DLQ.-> Replay["Replay CLI (cmd/replay)"]
+    RP --> Notif["Notifier (:8084) - 16-Worker Pool and DLQ"]
+    RP -.->|"Offset-0 Replay and DLQ"| Replay["Replay CLI (cmd/replay)"]
 
     AIOps --> Prom["Prometheus (:9090)"]
     AIOps --> Loki["Loki (:3100)"]
 ```
+
+<details>
+<summary>ASCII Architecture Diagram (for plain-text viewers without Mermaid)</summary>
+
+```text
+Shoppers / k6 / Evaluator
+   │
+   ▼
+Caddy HTTPS (:443)
+   ├── /grafana/*        ──▶ Grafana (:3000) ◀── Prometheus (:9090) & Loki (:3100)
+   ├── /mcp/*, /api/ops/*──▶ AI Ops Copilot (:8085) [MCP stdio/SSE & POST /api/ops/ask]
+   └── /*                ──▶ Gateway (:8080) [JWT, Redis Lua RL, Waiting Room, Breakers]
+                               ├── /api/cart/reserve*  ──▶ Inventory (:8081) [ACID + TTL + Nearest-Store]
+                               ├── /api/checkout*      ──▶ Checkout (:8082)  [Idempotency + Saga + Webhook]
+                               └── /api/stores*, /api/analytics* ──▶ Catalog (:8083) [CQRS + singleflight + Velocity]
+                                                                       ▲
+                                     Inventory/Checkout Outbox ──▶ Redpanda ──▶ Notifier (:8084) & Replay CLI
+```
+
+</details>
 
 ---
 
@@ -89,7 +111,7 @@ docker compose -f deploy/docker/docker-compose.prod.yml --env-file deploy/docker
 # Small quick-check profile (STOCK=50, USERS=100, VUS=25, DURATION=15s)
 ./loadtest/run.sh --profile=small
 ```
-Target thresholds enforced by [loadtest/flash_sale.js](file:///d:/freelance/blunkit/loadtest/flash_sale.js) and recorded to `loadtest/RESULTS.md`:
+Target thresholds enforced by [loadtest/flash_sale.js](loadtest/flash_sale.js) and recorded to `loadtest/RESULTS.md`:
 
 | Profile | Stock | Users | VUs | Duration | Catalog p95 | 5xx Errors | Oversell Count |
 | :--- | ---: | ---: | ---: | :--- | :--- | ---: | ---: |
@@ -113,8 +135,12 @@ curl -s -X POST http://localhost:8080/api/ops/ask \
 go run ./cmd/aiops --transport=stdio
 ```
 
-### 5. Go Test Suite
+### 5. Go Test Suite & Helm v3 Kubernetes Chart
 ```bash
 go test -race ./...
 go vet ./...
+
+# Validate / render production Kubernetes Helm v3 manifests (6 Deployments, Services, HPAs, Ingress)
+helm lint deploy/helm/blinkut
+helm template blinkut deploy/helm/blinkut
 ```
