@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/gateway/domain"
 	"github.com/rahmanMtrench/blinkut-flash-sale/internal/gateway/ports"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -30,10 +32,11 @@ type EvalSetupConfig struct {
 // convergence polling in Catalog, and Bearer JWT generation for test users.
 // Safe for concurrent use across HTTP request goroutines.
 type EvalSetupUseCase struct {
-	seeder  ports.InventorySeeder
-	catalog ports.CatalogReader
-	signer  ports.TokenSigner
-	cfg     EvalSetupConfig
+	seeder        ports.InventorySeeder
+	catalog       ports.CatalogReader
+	signer        ports.TokenSigner
+	checkoutStats ports.CheckoutStatsReader
+	cfg           EvalSetupConfig
 }
 
 // NewEvalSetupUseCase constructs an EvalSetupUseCase with safe defaults for polling and JWT TTL.
@@ -58,6 +61,70 @@ func NewEvalSetupUseCase(
 		signer:  signer,
 		cfg:     cfg,
 	}
+}
+
+// WithCheckoutStats attaches an optional CheckoutStatsReader for GET /api/eval/stats.
+func (uc *EvalSetupUseCase) WithCheckoutStats(cs ports.CheckoutStatsReader) *EvalSetupUseCase {
+	uc.checkoutStats = cs
+	return uc
+}
+
+// GetStats aggregates authoritative Inventory stock, Checkout order counts, and Catalog
+// read-view stock for (storeID, productID) when ENABLE_EVAL_HOOKS=true.
+func (uc *EvalSetupUseCase) GetStats(ctx context.Context, storeID, productID string) (domain.EvalStatsResponse, error) {
+	if !uc.cfg.Enabled {
+		return domain.EvalStatsResponse{}, domain.ErrEvalHooksDisabled
+	}
+	storeID = strings.TrimSpace(storeID)
+	productID = strings.TrimSpace(productID)
+	if storeID == "" || productID == "" {
+		return domain.EvalStatsResponse{}, fmt.Errorf("%w: store_id and product_id are required", domain.ErrInvalidEvalSetup)
+	}
+
+	out := domain.EvalStatsResponse{
+		StoreID:   storeID,
+		ProductID: productID,
+	}
+
+	g, gCtx := errgroup.WithContext(ctx)
+	if invReader, ok := uc.seeder.(ports.InventoryStatsReader); ok {
+		g.Go(func() error {
+			st, err := invReader.GetStockStats(gCtx, storeID, productID)
+			if err != nil {
+				return err
+			}
+			out.AvailableStock = st.AvailableStock
+			out.ReservedStock = st.ReservedStock
+			out.TotalStock = st.TotalStock
+			return nil
+		})
+	}
+	if uc.checkoutStats != nil {
+		g.Go(func() error {
+			cs, err := uc.checkoutStats.GetOrderStats(gCtx, storeID, productID)
+			if err != nil {
+				return err
+			}
+			out.ConfirmedOrders = cs.ConfirmedOrders
+			out.FailedOrders = cs.FailedOrders
+			out.CancelledOrders = cs.CancelledOrders
+			out.PaymentPendingOrders = cs.PaymentPendingOrders
+			return nil
+		})
+	}
+	if uc.catalog != nil {
+		g.Go(func() error {
+			qty, found, err := uc.catalog.GetProductStock(gCtx, storeID, productID)
+			if err == nil && found {
+				out.CatalogAvailableQty = qty
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return domain.EvalStatsResponse{}, err
+	}
+	return out, nil
 }
 
 // Execute runs the evaluation setup workflow:

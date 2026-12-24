@@ -120,3 +120,18 @@ type EvalUserToken struct {
 type EvalSetupResponse struct {
 	Users []EvalUserToken `json:"users"`
 }
+
+// EvalStatsResponse aggregates authoritative Inventory, Checkout, and Catalog counts
+// for a (store_id, product_id) pair during evaluation teardown.
+type EvalStatsResponse struct {
+	StoreID              string `json:"store_id"`
+	ProductID            string `json:"product_id"`
+	AvailableStock       int    `json:"available_stock"`
+	ReservedStock        int    `json:"reserved_stock"`
+	TotalStock           int    `json:"total_stock"`
+	ConfirmedOrders      int    `json:"confirmed_orders"`
+	FailedOrders         int    `json:"failed_orders"`
+	CancelledOrders      int    `json:"cancelled_orders"`
+	PaymentPendingOrders int    `json:"payment_pending_orders"`
+	CatalogAvailableQty  int    `json:"catalog_available_qty"`
+}

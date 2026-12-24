@@ -256,6 +256,7 @@ func NewRouterWithConfig(cfg RouterConfig) http.Handler {
 	mux.HandleFunc("GET /grafana", h.handleGrafanaRedirect)
 	mux.HandleFunc("GET /grafana/", h.handleGrafana)
 	mux.HandleFunc("POST /api/eval/setup", h.handleEvalSetup)
+	mux.HandleFunc("GET /api/eval/stats", h.handleEvalStats)
 	if cfg.RED != nil {
 		mux.Handle("GET /metrics", cfg.RED.Handler())
 	}
@@ -424,6 +425,29 @@ func (h *Handler) handleEvalSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleEvalStats(w http.ResponseWriter, r *http.Request) {
+	if h.evalSetup == nil {
+		httpx.WriteError(w, http.StatusNotFound, "eval hooks are disabled")
+		return
+	}
+	storeID := r.URL.Query().Get("store_id")
+	productID := r.URL.Query().Get("product_id")
+	resp, err := h.evalSetup.GetStats(r.Context(), storeID, productID)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrEvalHooksDisabled):
+			httpx.WriteError(w, http.StatusNotFound, "not found")
+		case errors.Is(err, domain.ErrInvalidEvalSetup):
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		default:
+			h.log.ErrorContext(r.Context(), "eval stats failed", slog.String("error", err.Error()))
+			httpx.WriteError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 

@@ -143,6 +143,7 @@ func main() {
 	}
 
 	invClient := clients.NewInventoryClient(inventoryURL, internalAuth, 2*time.Second)
+	chkClient := clients.NewCheckoutClient(checkoutURL, internalAuth, 2*time.Second)
 	catClient := clients.NewCatalogClient(catalogURL, 500*time.Millisecond)
 
 	evalUC := application.NewEvalSetupUseCase(invClient, catClient, jwtMgr, application.EvalSetupConfig{
@@ -150,7 +151,7 @@ func main() {
 		PollInterval: 50 * time.Millisecond,
 		SyncTimeout:  1 * time.Second,
 		TokenTTL:     tokenTTL,
-	})
+	}).WithCheckoutStats(chkClient)
 
 	red := metrics.NewRED("gateway", prometheus.DefaultRegisterer)
 	aiopsProxy := newReverseProxy(aiopsURL, log)

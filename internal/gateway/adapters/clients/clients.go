@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rahmanMtrench/blinkut-flash-sale/internal/gateway/ports"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/auth"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/correlation"
 	"github.com/rahmanMtrench/blinkut-flash-sale/pkg/httpx"
@@ -122,4 +123,80 @@ func (c *CatalogClient) GetProductStock(ctx context.Context, storeID, productID 
 		}
 	}
 	return 0, false, nil
+}
+
+// GetStockStats queries Inventory GET /internal/stats for (storeID, productID).
+func (c *InventoryClient) GetStockStats(ctx context.Context, storeID, productID string) (ports.InventoryStats, error) {
+	endpoint := fmt.Sprintf("%s/internal/stats?store_id=%s&product_id=%s",
+		c.baseURL, url.QueryEscape(storeID), url.QueryEscape(productID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ports.InventoryStats{}, fmt.Errorf("clients: build inventory stats request: %w", err)
+	}
+	correlation.InjectHTTP(ctx, req)
+	if c.internalAuth != nil {
+		req.Header.Set(auth.HeaderXInternalAuth, c.internalAuth.Sign(c.serviceName, time.Now()))
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return ports.InventoryStats{}, fmt.Errorf("clients: call inventory stats: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return ports.InventoryStats{}, fmt.Errorf("clients: inventory stats returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out ports.InventoryStats
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return ports.InventoryStats{}, fmt.Errorf("clients: decode inventory stats: %w", err)
+	}
+	return out, nil
+}
+
+// CheckoutClient implements ports.CheckoutStatsReader against Checkout's internal stats endpoint.
+type CheckoutClient struct {
+	baseURL      string
+	httpClient   *http.Client
+	internalAuth *auth.InternalAuth
+	serviceName  string
+}
+
+// NewCheckoutClient constructs a CheckoutClient targeting baseURL.
+func NewCheckoutClient(baseURL string, internalAuth *auth.InternalAuth, timeout time.Duration) *CheckoutClient {
+	return &CheckoutClient{
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		httpClient:   httpx.NewClient(timeout),
+		internalAuth: internalAuth,
+		serviceName:  "gateway",
+	}
+}
+
+// GetOrderStats queries Checkout GET /internal/stats for (storeID, productID).
+func (c *CheckoutClient) GetOrderStats(ctx context.Context, storeID, productID string) (ports.CheckoutStats, error) {
+	endpoint := fmt.Sprintf("%s/internal/stats?store_id=%s&product_id=%s",
+		c.baseURL, url.QueryEscape(storeID), url.QueryEscape(productID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ports.CheckoutStats{}, fmt.Errorf("clients: build checkout stats request: %w", err)
+	}
+	correlation.InjectHTTP(ctx, req)
+	if c.internalAuth != nil {
+		req.Header.Set(auth.HeaderXInternalAuth, c.internalAuth.Sign(c.serviceName, time.Now()))
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return ports.CheckoutStats{}, fmt.Errorf("clients: call checkout stats: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return ports.CheckoutStats{}, fmt.Errorf("clients: checkout stats returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out ports.CheckoutStats
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return ports.CheckoutStats{}, fmt.Errorf("clients: decode checkout stats: %w", err)
+	}
+	return out, nil
 }
