@@ -74,6 +74,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	}
 
 	mux.Handle("POST /api/cart/reserve", h.requireCartAuth(http.HandlerFunc(h.handleReserve)))
+	mux.Handle("POST /api/cart/reserve/smart", h.requireCartAuth(http.HandlerFunc(h.handleReserveSmart)))
 	mux.Handle("POST /api/cart/release", h.requireCartAuth(http.HandlerFunc(h.handleCartRelease)))
 
 	mux.Handle("POST /internal/seed", h.requireInternalAuth(http.HandlerFunc(h.handleSeed)))
@@ -147,11 +148,15 @@ func (h *Handler) handleReady(w http.ResponseWriter, r *http.Request) {
 }
 
 type reserveRequest struct {
-	StoreID   string `json:"store_id"`
-	ProductID string `json:"product_id"`
-	Qty       int    `json:"qty"`
-	Quantity  int    `json:"quantity"`
-	UserID    string `json:"user_id"`
+	StoreID         string   `json:"store_id"`
+	ProductID       string   `json:"product_id"`
+	Qty             int      `json:"qty"`
+	Quantity        int      `json:"quantity"`
+	UserID          string   `json:"user_id"`
+	FallbackNearest bool     `json:"fallback_nearest"`
+	Lat             *float64 `json:"lat"`
+	Lng             *float64 `json:"lng"`
+	MaxDistanceKm   float64  `json:"max_distance_km"`
 }
 
 type reservationResponse struct {
@@ -164,8 +169,22 @@ type reservationResponse struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
+type smartReservationResponse struct {
+	ReservationID    string    `json:"reservation_id"`
+	UserID           string    `json:"user_id,omitempty"`
+	StoreID          string    `json:"store_id"`
+	FulfilledStoreID string    `json:"fulfilled_store_id"`
+	FallbackUsed     bool      `json:"fallback_used"`
+	DistanceKm       float64   `json:"distance_km"`
+	ProductID        string    `json:"product_id"`
+	Qty              int       `json:"qty"`
+	Status           string    `json:"status"`
+	ExpiresAt        time.Time `json:"expires_at"`
+}
+
 // handleReserve decodes a cart reserve request, reserves stock atomically, and returns
 // 200 with reservation details or 409 {"error":"out_of_stock"} on insufficient stock.
+// When fallback_nearest=true, delegates to nearest-store smart fulfillment.
 func (h *Handler) handleReserve(w http.ResponseWriter, r *http.Request) {
 	var req reserveRequest
 	if err := httpx.DecodeJSON(w, r, &req, maxBodyBytes); err != nil {
@@ -181,12 +200,70 @@ func (h *Handler) handleReserve(w http.ResponseWriter, r *http.Request) {
 		userID = strings.TrimSpace(req.UserID)
 	}
 
+	if req.FallbackNearest {
+		h.execSmartReserve(w, r, req, userID, qty)
+		return
+	}
+
 	res, err := h.svc.Reserve(r.Context(), req.StoreID, req.ProductID, userID, qty, h.reservationTTL)
 	if err != nil {
 		h.writeDomainError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toReservationResponse(res))
+}
+
+// handleReserveSmart handles POST /api/cart/reserve/smart with nearest-store Haversine fallback.
+func (h *Handler) handleReserveSmart(w http.ResponseWriter, r *http.Request) {
+	var req reserveRequest
+	if err := httpx.DecodeJSON(w, r, &req, maxBodyBytes); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	qty := req.Qty
+	if qty == 0 {
+		qty = req.Quantity
+	}
+	userID, ok := auth.UserIDFromContext(r.Context())
+	if !ok {
+		userID = strings.TrimSpace(req.UserID)
+	}
+	h.execSmartReserve(w, r, req, userID, qty)
+}
+
+func (h *Handler) execSmartReserve(w http.ResponseWriter, r *http.Request, req reserveRequest, userID string, qty int) {
+	hasCoords := req.Lat != nil && req.Lng != nil
+	var lat, lng float64
+	if hasCoords {
+		lat, lng = *req.Lat, *req.Lng
+	}
+	res, err := h.svc.ReserveSmart(r.Context(), application.SmartReserveParams{
+		StoreID:       req.StoreID,
+		ProductID:     req.ProductID,
+		UserID:        userID,
+		Qty:           qty,
+		TTL:           h.reservationTTL,
+		Lat:           lat,
+		Lng:           lng,
+		HasCoords:     hasCoords,
+		MaxDistanceKm: req.MaxDistanceKm,
+	})
+	if err != nil {
+		h.writeDomainError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, smartReservationResponse{
+		ReservationID:    res.Reservation.ID,
+		UserID:           res.Reservation.UserID,
+		StoreID:          res.Reservation.StoreID,
+		FulfilledStoreID: res.FulfilledStoreID,
+		FallbackUsed:     res.FallbackUsed,
+		DistanceKm:       res.DistanceKm,
+		ProductID:        res.Reservation.ProductID,
+		Qty:              res.Reservation.Qty,
+		Status:           string(res.Reservation.Status),
+		ExpiresAt:        res.Reservation.ExpiresAt,
+	})
 }
 
 type cartReleaseRequest struct {

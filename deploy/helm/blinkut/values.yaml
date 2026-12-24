@@ -1,0 +1,168 @@
+image:
+  repository: ghcr.io/rahmanmtrench/blinkut-flash-sale
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: false
+  name: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+config:
+  kafkaBrokers: "blinkut-redpanda:9092"
+  redisAddr: "blinkut-redis:6379"
+  prometheusUrl: "http://blinkut-prometheus:9090"
+  lokiUrl: "http://blinkut-loki:3100"
+  grafanaUrl: "http://blinkut-grafana:3000"
+  enableEvalHooks: "false"
+  userRateLimitRps: "10"
+  userRateLimitBurst: "15"
+  ipRateLimitRps: "5000"
+  waitingRoomMaxActive: "64"
+  waitingRoomMaxQueue: "256"
+  waitTimeoutMs: "1500"
+
+secrets:
+  jwtSecret: "change-me-in-production"
+  internalAuthSecret: "change-me-internal-secret"
+  paymentWebhookSecret: "change-me-webhook-secret"
+  inventoryDbUrl: "postgres://blinkut:blinkut_secret@blinkut-postgres:5432/inventory_db?sslmode=disable"
+  checkoutDbUrl: "postgres://blinkut:blinkut_secret@blinkut-postgres:5432/checkout_db?sslmode=disable"
+  catalogDbUrl: "postgres://blinkut:blinkut_secret@blinkut-postgres:5432/catalog_db?sslmode=disable"
+  geminiApiKey: ""
+  openaiApiKey: ""
+
+ingress:
+  enabled: true
+  className: nginx
+  host: blinkut.local
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+  tls: []
+
+services:
+  gateway:
+    port: 8080
+    serviceType: ClusterIP
+    replicas: 2
+    entrypoint: /usr/local/bin/gateway
+    resources:
+      requests:
+        cpu: 150m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 12
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 80
+
+  inventory:
+    port: 8081
+    serviceType: ClusterIP
+    replicas: 2
+    entrypoint: /usr/local/bin/inventory
+    resources:
+      requests:
+        cpu: 150m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 10
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 80
+
+  checkout:
+    port: 8082
+    serviceType: ClusterIP
+    replicas: 2
+    entrypoint: /usr/local/bin/checkout
+    resources:
+      requests:
+        cpu: 150m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 10
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 80
+
+  catalog:
+    port: 8083
+    serviceType: ClusterIP
+    replicas: 2
+    entrypoint: /usr/local/bin/catalog
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 750m
+        memory: 384Mi
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 12
+      targetCPUUtilizationPercentage: 65
+      targetMemoryUtilizationPercentage: 80
+
+  notifier:
+    port: 8084
+    serviceType: ClusterIP
+    replicas: 2
+    entrypoint: /usr/local/bin/notifier
+    resources:
+      requests:
+        cpu: 100m
+        memory: 96Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 8
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 80
+
+  aiops:
+    port: 8085
+    serviceType: ClusterIP
+    replicas: 1
+    entrypoint: /usr/local/bin/aiops
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
+    hpa:
+      enabled: true
+      minReplicas: 1
+      maxReplicas: 4
+      targetCPUUtilizationPercentage: 75
+      targetMemoryUtilizationPercentage: 80

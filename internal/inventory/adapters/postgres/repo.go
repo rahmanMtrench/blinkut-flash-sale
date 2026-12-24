@@ -563,3 +563,44 @@ func (r *Repository) GetStockStats(ctx context.Context, storeID, productID strin
 	}
 	return stats, nil
 }
+
+// GetStoreCoordinates returns the WGS84 (lat, lng) coordinates of storeID from stores.
+func (r *Repository) GetStoreCoordinates(ctx context.Context, storeID string) (float64, float64, bool, error) {
+	var lat, lng float64
+	err := r.pool.QueryRow(ctx, `SELECT lat, lng FROM stores WHERE store_id = $1`, storeID).Scan(&lat, &lng)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, false, nil
+		}
+		return 0, 0, false, fmt.Errorf("postgres: get store coordinates: %w", err)
+	}
+	return lat, lng, true, nil
+}
+
+// ListCandidateStoresWithStock returns all stores currently holding available_stock >= minQty
+// for productID along with their coordinates for Haversine ranking.
+func (r *Repository) ListCandidateStoresWithStock(ctx context.Context, productID string, minQty int) ([]domain.StoreCandidate, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT s.store_id, s.lat, s.lng, i.available_stock
+		FROM stores s
+		JOIN inventory_items i ON s.store_id = i.store_id
+		WHERE i.product_id = $1 AND i.available_stock >= $2
+	`, productID, minQty)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list candidate stores: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.StoreCandidate
+	for rows.Next() {
+		var c domain.StoreCandidate
+		if err := rows.Scan(&c.StoreID, &c.Lat, &c.Lng, &c.AvailableStock); err != nil {
+			return nil, fmt.Errorf("postgres: scan candidate store: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: iterate candidate stores: %w", err)
+	}
+	return out, nil
+}

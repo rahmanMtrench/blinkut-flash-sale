@@ -175,3 +175,10 @@ type StockStats struct {
 type StockStatsReader interface {
 	GetStockStats(ctx context.Context, storeID, productID string) (StockStats, error)
 }
+
+// StoreLookupRepository is an optional port for resolving dark store coordinates and
+// discovering candidate stores with sufficient available stock for nearest-store fallback.
+type StoreLookupRepository interface {
+	GetStoreCoordinates(ctx context.Context, storeID string) (lat, lng float64, found bool, err error)
+	ListCandidateStoresWithStock(ctx context.Context, productID string, minQty int) ([]domain.StoreCandidate, error)
+}

@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "blinkut.fullname" . }}-config
+  labels:
+    {{- include "blinkut.labels" . | nindent 4 }}
+data:
+  KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
+  REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
+  PROMETHEUS_URL: {{ .Values.config.prometheusUrl | quote }}
+  LOKI_URL: {{ .Values.config.lokiUrl | quote }}
+  GRAFANA_URL: {{ .Values.config.grafanaUrl | quote }}
+  ENABLE_EVAL_HOOKS: {{ .Values.config.enableEvalHooks | quote }}
+  USER_RATE_LIMIT_RPS: {{ .Values.config.userRateLimitRps | quote }}
+  USER_RATE_LIMIT_BURST: {{ .Values.config.userRateLimitBurst | quote }}
+  IP_RATE_LIMIT_RPS: {{ .Values.config.ipRateLimitRps | quote }}
+  WAITING_ROOM_MAX_ACTIVE: {{ .Values.config.waitingRoomMaxActive | quote }}
+  WAITING_ROOM_MAX_QUEUE: {{ .Values.config.waitingRoomMaxQueue | quote }}
+  WAIT_TIMEOUT_MS: {{ .Values.config.waitTimeoutMs | quote }}
+  GATEWAY_URL: {{ printf "http://%s-gateway:%v" (include "blinkut.fullname" .) .Values.services.gateway.port | quote }}
+  INVENTORY_URL: {{ printf "http://%s-inventory:%v" (include "blinkut.fullname" .) .Values.services.inventory.port | quote }}
+  CHECKOUT_URL: {{ printf "http://%s-checkout:%v" (include "blinkut.fullname" .) .Values.services.checkout.port | quote }}
+  CATALOG_URL: {{ printf "http://%s-catalog:%v" (include "blinkut.fullname" .) .Values.services.catalog.port | quote }}
+  NOTIFIER_URL: {{ printf "http://%s-notifier:%v" (include "blinkut.fullname" .) .Values.services.notifier.port | quote }}
+  AIOPS_URL: {{ printf "http://%s-aiops:%v" (include "blinkut.fullname" .) .Values.services.aiops.port | quote }}

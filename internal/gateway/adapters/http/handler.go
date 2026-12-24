@@ -264,6 +264,7 @@ func NewRouterWithConfig(cfg RouterConfig) http.Handler {
 	mux.HandleFunc("GET /api/stores/{storeId}/products", h.handleCatalogProducts)
 	mux.HandleFunc("GET /api/analytics/restock-suggestions", h.handleCatalogProducts)
 	mux.Handle("POST /api/cart/reserve", h.requireJWT(http.HandlerFunc(h.handleCartReserve)))
+	mux.Handle("POST /api/cart/reserve/smart", h.requireJWT(http.HandlerFunc(h.handleCartReserve)))
 	mux.Handle("POST /api/cart/release", h.requireJWT(http.HandlerFunc(h.handleCartRelease)))
 	mux.Handle("POST /api/checkout", h.requireJWT(http.HandlerFunc(h.handleCheckout)))
 	mux.HandleFunc("POST /api/payments/webhook", h.handlePaymentWebhook)

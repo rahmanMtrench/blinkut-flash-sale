@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -170,4 +171,34 @@ func ValidateReservationID(reservationID string) error {
 		return fmt.Errorf("%w: reservation_id is required", ErrInvalidInput)
 	}
 	return nil
+}
+
+// StoreCandidate represents a dark store with coordinates and sufficient stock for
+// nearest-store fallback evaluation.
+type StoreCandidate struct {
+	StoreID        string
+	Lat            float64
+	Lng            float64
+	AvailableStock int
+}
+
+// SmartReserveResult wraps a successful reservation with nearest-store fulfillment metadata.
+type SmartReserveResult struct {
+	Reservation      Reservation
+	FulfilledStoreID string
+	FallbackUsed     bool
+	DistanceKm       float64
+}
+
+// HaversineKm computes the great-circle distance in kilometers between two WGS84
+// coordinates (lat1, lng1) and (lat2, lng2).
+func HaversineKm(lat1, lng1, lat2, lng2 float64) float64 {
+	const earthRadiusKm = 6371.0
+	toRad := func(deg float64) float64 { return deg * math.Pi / 180.0 }
+	dLat := toRad(lat2 - lat1)
+	dLng := toRad(lng2 - lng1)
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(toRad(lat1))*math.Cos(toRad(lat2))*math.Sin(dLng/2)*math.Sin(dLng/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return earthRadiusKm * c
 }
