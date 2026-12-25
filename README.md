@@ -12,7 +12,8 @@ A production-grade, hex-architected Go (`1.26`) flash-sale commerce platform acr
 | [docs/TEST_AND_API_REPORT.md](docs/TEST_AND_API_REPORT.md) | **Complete Test, Gemini AI Ops & API Verification Report** + step-by-step Windows reproduction guide (all unit, Postgres `-p 1`, contract, Gemini, MCP, and CLI tests) |
 | [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1.0 specification (served interactively at `GET /docs` and `GET /openapi.yaml`) |
 | [render.yaml](render.yaml) | Render Blueprint for zero-cold-start single-container deployment (`cmd/allinone`) with auto-migrate & auto-seed |
-| [.env.aiven.example](.env.aiven.example) | Free-tier cloud credentials template for Aiven (`PostgreSQL`, `Apache Kafka`, `Valkey`) + `GEMINI_API_KEY` |
+| [.env.example](.env.example) & [.env.aiven.example](.env.aiven.example) | Root environment template (local Docker & Aiven Free Tier) + `GEMINI_API_KEY` |
+| [docs/RENDER_API_REPORT.md](docs/RENDER_API_REPORT.md) | Live Render deployment verification report (`29/29` endpoints + `11/11` contract checks) |
 | [scripts/dev_local.ps1](scripts/dev_local.ps1) | Windows PowerShell all-in-one builder & launcher (auto-loads `.env`, resolves port conflicts, runs `migrate` + `seed`) |
 | [scripts/verify_eval_contract.sh](scripts/verify_eval_contract.sh) | 11-point automated end-to-end contract verifier |
 | [loadtest/flash_sale.js](loadtest/flash_sale.js) & [loadtest/run.sh](loadtest/run.sh) | Parameterized `k6` flash-sale load test (`--profile=small` and `--profile=full`) |
@@ -160,3 +161,47 @@ curl -s -X POST http://localhost:8080/api/ops/ask \
   -d '{"question":"why did checkout errors spike in the last 15 minutes?"}'
 go run ./cmd/aiops --transport=stdio
 ```
+
+---
+
+## Test Logins & Evaluation Tokens
+
+Blinkut does not use static hardcoded passwords; user JWTs are issued dynamically by `POST /api/eval/setup` (enabled when `ENABLE_EVAL_HOOKS=true`):
+
+```bash
+curl -s -X POST https://blinkut-flash-sale-9opw.onrender.com/api/eval/setup \
+  -H "Content-Type: application/json" \
+  -d '{"store_id":"store-1","product_id":"prod-1","stock":10,"users":5}'
+```
+
+This seeds stock, syncs Catalog, and returns `{"users": [{"id": "eval-user-1", "token": "<JWT>"}, ...]}`. Pass `Authorization: Bearer <token>` on protected endpoints (`/api/cart/reserve`, `/api/cart/reserve/smart`, `/api/cart/release`, `/api/checkout`, `/api/orders/:id`).
+
+---
+
+## Feature Status
+
+| Requirement | Status | Implementation & Verification |
+| :--- | :---: | :--- |
+| **M1 — Services & Contracts** | Done | OpenAPI 3.1 (`api/openapi.yaml`), 11 event schemas (`api/events/`), JWT + `X-Internal-Auth` |
+| **M2 — Inventory & Zero Oversell** | Done | `UPDATE ... WHERE available_stock >= qty`, `TTLReaper`, `TestRepository_ZeroOversell` (300 goroutines), 50-way parallel contract check |
+| **M3 — Checkout Saga & Idempotency** | Done | `Idempotency-Key` guard, `MockProvider` signed webhooks (`whsec_aiopen_r2_test`), compensation & `TimeoutCompensator` |
+| **M4 — Event-Driven Sync & Replay** | Done | Transactional `outbox_events`, `product_id` partitioning, batch/idempotent Catalog projector, `cmd/replay` |
+| **M5 — Spike Protection** | Done | Redis Lua + in-memory rate limiter (`429` + `Retry-After`), per-SKU Waiting Room, bulkheads, circuit breakers, `singleflight` |
+| **M6 — Load Test (`k6`)** | Done | `loadtest/flash_sale.js` & `loadtest/run.sh`; executed `--profile=small` on Render (`50/50` orders, `0` oversell in [loadtest/RESULTS.md](loadtest/RESULTS.md)) |
+| **M7 — Observability & AI Ops / MCP** | Done | `slog` JSON w/ `X-Correlation-ID`, RED `/metrics`, Grafana dashboard JSON, `POST /api/ops/ask` (Gemini `gemini-3.5-flash-lite` + fallback), MCP SSE & `stdio` |
+| **G1 — Chaos Test** | Script Ready | `chaos/kill_consumer_test.sh` implemented; not executed on local Windows host (no Docker Desktop) |
+| **G2 — DLQ + Replay CLI** | Done | `blinkut.dlq` + `cmd/replay --mode=replay-dlq` (verified `--dry-run` against Aiven Kafka) |
+| **Bonus — Nearest-Store Fallback** | Done | `POST /api/cart/reserve/smart` (Haversine across 500 stores), verified in contract & API sweeps |
+| **Bonus — Restock Suggestions** | Done | `GET /api/analytics/restock-suggestions` (5-min rolling velocity), verified live |
+| **Bonus — Kubernetes / Helm** | Done | `deploy/helm/blinkut/` Helm v3 chart (6 Deployments, Services, HPAs, Ingress) |
+
+---
+
+## AI Usage Log
+
+| Phase | How AI Was Used | Verification Performed |
+| :--- | :--- | :--- |
+| **Architecture & Scaffolding** | Assisted with hexagonal package structure (`domain`, `ports`, `application`, `adapters`), OpenAPI 3.1 spec, and JSON event schemas | Reviewed all generated contracts and verified with `go vet ./...` |
+| **Concurrency, Saga & Outbox** | Assisted with `FOR UPDATE SKIP LOCKED` TTL reaper, `IdempotencyGuard`, transactional outbox relay, and `singleflight` reader | Verified with `go test -count=1 ./...` and sequential live Postgres stress tests (`TestRepository_ZeroOversell`, `TestRepository_50GoroutineIdempotencyAndOutbox`) |
+| **Cloud / Render & AI Ops** | Assisted with `pkg/kafka` TLS/SASL/mTLS, `pkg/redisx` `REDIS_URL`, `cmd/migrate`, `cmd/allinone`, batched Catalog projection, and `gemini-3.5-flash-lite` model update | Verified live on `https://blinkut-flash-sale-9opw.onrender.com` via `verify_eval_contract.sh` (11/11), 29-endpoint sweep, and `k6` (`oversell_count=0`) |
+

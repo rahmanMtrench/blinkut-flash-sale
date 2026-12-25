@@ -1,6 +1,68 @@
 # Blinkut Flash Sale — Deep-Dive Architecture Guide
 
-This document explains the distributed systems guarantees, concurrency mechanisms, broker design, and 10x scaling roadmap implemented across the Blinkut Flash Sale backend.
+This document explains the system architecture diagram, data model, distributed systems guarantees, concurrency mechanisms, architectural trade-offs, and 10x scaling roadmap implemented across the Blinkut Flash Sale backend.
+
+---
+
+## 0. Architecture Diagram
+
+```mermaid
+flowchart LR
+    Client["Shoppers / k6 / Evaluator"] --> Edge["Caddy HTTPS (:443) or Gateway (:8080)"]
+    Edge -->|"/* (JWT, Redis Lua RL, Waiting Room, Breakers)"| GW["Gateway"]
+    Edge -->|"/grafana/*"| Graf["Grafana Dashboard"]
+    Edge -->|"/mcp/* and /api/ops/*"| AIOps["AI Ops Copilot (Gemini + MCP)"]
+
+    GW -->|"/api/cart/reserve, smart, release"| Inv["Inventory (:8081)"]
+    GW -->|"/api/checkout, orders, webhook"| Chk["Checkout (:8082)"]
+    GW -->|"/api/stores, /api/analytics"| Cat["Catalog CQRS (:8083)"]
+
+    Inv --> InvDB[("inventory_db")]
+    Chk --> ChkDB[("checkout_db")]
+    Cat --> CatDB[("catalog_db")]
+    Cat <--> Redis[("Redis / Valkey")]
+    GW <--> Redis
+
+    Inv -->|"Outbox Relay"| Kafka["Kafka / Redpanda"]
+    Chk -->|"Outbox Relay"| Kafka
+    Kafka -->|"inventory.events"| Cat
+    Kafka -->|"checkout.events"| Notif["Notifier (:8084)"]
+    Notif -->|"poison messages"| DLQ["blinkut.dlq"]
+    Kafka -.->|"Offset-0 / DLQ Replay"| Replay["cmd/replay"]
+```
+
+---
+
+## 0.1 Data Model (3 Logical Databases + Redis/Valkey)
+
+- **`inventory_db` (`migrations/inventory/001_init.sql`):**
+  - `stores(store_id PK, name, city, lat, lng)` — 500 dark stores with geo-coordinates for Haversine nearest-store fallback.
+  - `inventory_items(store_id, product_id PK, name, price_cents, is_flash_sale, total_stock, available_stock, reserved_stock, version, updated_at)` — authoritative per-store SKU stock & monotonic `version`.
+  - `reservations(id UUID PK, store_id, product_id, user_id, qty, status [HELD|CONFIRMED|RELEASED|EXPIRED], expires_at, created_at, updated_at)` — partial index on `(expires_at) WHERE status = 'HELD'` for `TTLReaper`.
+  - `outbox_events(id UUID PK, topic, partition_key, event_type, payload JSONB, headers JSONB, created_at, published_at)` — transactional outbox (`WHERE published_at IS NULL`).
+- **`checkout_db` (`migrations/checkout/001_init.sql`):**
+  - `orders(id UUID PK, reservation_id UNIQUE, user_id, store_id, product_id, qty, amount_cents, status [PENDING|PAYMENT_PENDING|CONFIRMED|COMPENSATING|FAILED|CANCELLED], payment_intent_id, failure_reason, created_at, updated_at)`.
+  - `idempotency_keys(key PK, request_hash, status [IN_PROGRESS|COMPLETED], response_status, response_body JSONB, created_at, expires_at)`.
+  - `processed_webhooks(webhook_id PK, received_at)` — webhook deduplication.
+  - `outbox_events(...)` — emits `OrderCreated`, `OrderConfirmed`, `OrderCancelled` to `checkout.events`.
+- **`catalog_db` (`migrations/catalog/001_init.sql`):**
+  - `product_catalog_view(store_id, product_id PK, name, price_cents, available_stock, is_flash_sale, last_event_version, updated_at)` — CQRS read projection guarded by `last_event_version < EXCLUDED.last_event_version`.
+  - `processed_events(event_id UUID PK, processed_at)` — idempotent Kafka consumer deduplication.
+- **Redis / Valkey Key Spaces:**
+  - `catalog:store:<store_id>` (`30s` TTL) & `catalog:store:<store_id>:product:<product_id>` — cached store catalog.
+  - `rl:user:<user_id>:<window>` & `rl:ip:<ip>:<window>` — Lua sliding-window rate-limit counters.
+  - `notif:dedup:<event_id>` — `SET NX EX` notification deduplication.
+
+---
+
+## 0.2 Key Architectural Trade-Offs
+
+| Decision | Chosen Approach | Alternative Considered | Trade-Off & Rationale |
+| :--- | :--- | :--- | :--- |
+| **Database Isolation** | 3 logical databases (`inventory_db`, `checkout_db`, `catalog_db`) in one Postgres cluster | Single shared schema or 3 separate Postgres instances | Avoids `outbox_events` table collisions and enforces strict service boundaries while staying within free-tier single-cluster limits. |
+| **Outbox Delivery** | Sharded PostgreSQL `FOR UPDATE SKIP LOCKED` polling (`50ms`) | Debezium WAL logical replication | Zero extra JVM/Connect infrastructure; simple to run anywhere (Docker, Aiven, Render); easy to swap to WAL tailing at 10x scale. |
+| **Rate Limiter Resilience** | Redis Lua sliding window (`50ms` timeout) + in-memory `rate.Limiter` fallback | Strict fail-closed Redis | Keeps Gateway available and fast even if remote Redis/Valkey experiences transient WAN spikes. |
+| **Render Free Tier Topology** | `cmd/allinone` running all 6 services on local loopback inside 1 Web Service | 6 separate Render Web Services | Eliminates inter-service 30–50s free-tier cold starts and fits within Render's 750 free hours/month, while keeping `cmd/*` binaries independently deployable via Docker/Helm. |
 
 ---
 
